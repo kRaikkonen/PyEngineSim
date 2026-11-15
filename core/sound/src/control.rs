@@ -10,7 +10,7 @@ use core::cell::UnsafeCell;
 use core::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 
 use crate::gas::P_ATM;
-use crate::network::ORIFICE_CHANNELS;
+use crate::network::{LENGTH_CHANNELS, LENGTH_SCALE_MAX, LENGTH_SCALE_MIN, ORIFICE_CHANNELS};
 
 /// One operating point.  Plain numbers, SI units, crank degrees.
 #[repr(C)]
@@ -42,6 +42,13 @@ pub struct Control {
     /// multipliers of the flow resistance of the network orifices that name
     /// a channel (a turbine with moving vanes, an exhaust flap): 1 = as built
     pub orifice: [f64; ORIFICE_CHANNELS],
+    /// multipliers of the length of the network pipes that name a channel
+    /// (a variable-length intake runner), 0.5-2: 1 = as built
+    pub length_scale: [f64; LENGTH_CHANNELS],
+    /// standard deviation of the cylinders' charge about their mean, now
+    /// (individual throttle plates spread more nearly shut); < 0: the
+    /// engine's own `EngineSpec::cylinder_spread`
+    pub spread: f64,
     /// cycle-to-cycle variation of the burn, about the coefficient of
     /// variation of the indicated work: 0.01-0.03 at full load, 0.05-0.15
     /// idling.  0: every cycle the same.
@@ -73,6 +80,8 @@ impl Default for Control {
             intake_phase_deg: 0.0,
             exhaust_phase_deg: 0.0,
             orifice: [1.0; ORIFICE_CHANNELS],
+            length_scale: [1.0; LENGTH_CHANNELS],
+            spread: -1.0,
             ccv: 0.0,
             level_ref: 0.0,
             dynamics: 1.0,
@@ -99,12 +108,17 @@ impl Control {
             self.intake_phase_deg,
             self.exhaust_phase_deg,
             self.ccv,
+            self.spread,
             self.level_ref,
             self.dynamics,
             self.volume,
         ];
-        if all.iter().chain(self.orifice.iter()).any(|v| !v.is_finite()) {
+        if all.iter().chain(self.orifice.iter()).chain(self.length_scale.iter()).any(|v| !v.is_finite()) {
             return None;
+        }
+        let mut length_scale = self.length_scale;
+        for m in &mut length_scale {
+            *m = m.clamp(LENGTH_SCALE_MIN, LENGTH_SCALE_MAX);
         }
         let mut orifice = self.orifice;
         for m in &mut orifice {
@@ -123,6 +137,8 @@ impl Control {
             intake_phase_deg: self.intake_phase_deg.clamp(-90.0, 90.0),
             exhaust_phase_deg: self.exhaust_phase_deg.clamp(-90.0, 90.0),
             orifice,
+            length_scale,
+            spread: if self.spread < 0.0 { -1.0 } else { self.spread.min(0.2) },
             ccv: self.ccv.clamp(0.0, 0.3),
             level_ref: self.level_ref.max(0.0),
             dynamics: self.dynamics.clamp(0.0, 1.0),

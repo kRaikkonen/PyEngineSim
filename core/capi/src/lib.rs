@@ -14,7 +14,7 @@ use std::sync::Arc;
 use es_sound::{Control, Engine, EngineSpec, Inbox, NetworkSpec, NodeSpec, PipeSpec, ValveCurve};
 
 /// Bumped whenever a struct below or a function's meaning changes.
-pub const ABI_VERSION: u32 = 4;
+pub const ABI_VERSION: u32 = 5;
 
 /// A valve's effective flow area against crank angle (see `ValveCurve`).
 #[repr(C)]
@@ -40,6 +40,16 @@ pub struct EsSpec {
     pub heat_scale: f64,
     pub gamma_const: f64,
     pub wall_refresh_deg: f64,
+    /// standard deviation of the cylinders' charge (0.03 when not known)
+    pub cylinder_spread: f64,
+    /// each `cylinders` long, or null: what is known of each cylinder (a
+    /// multiplier of its charge; degrees its burn runs late) and its path
+    /// to the block's radiating surfaces
+    pub charge_trim: *const f64,
+    pub burn_shift_deg: *const f64,
+    pub block_weights: *const f64,
+    /// 0-1: how far each cylinder's share of the charge follows what it drew
+    pub follow_flow: f64,
 }
 
 /// One cylinder's state, for instruments and tests.
@@ -117,6 +127,14 @@ pub unsafe extern "C" fn es_open(spec: *const EsSpec, sample_rate: f64) -> *mut 
             _ => return core::ptr::null_mut(),
         }
     };
+    // SAFETY: each per-cylinder array is null or readable for `cylinders`.
+    let per = |p: *const f64| -> Vec<f64> {
+        if p.is_null() {
+            Vec::new()
+        } else {
+            unsafe { slice(p, s.cylinders) }.map(|v| v.to_vec()).unwrap_or_default()
+        }
+    };
     let spec = EngineSpec {
         bore: s.bore,
         stroke: s.stroke,
@@ -129,6 +147,11 @@ pub unsafe extern "C" fn es_open(spec: *const EsSpec, sample_rate: f64) -> *mut 
         heat_scale: s.heat_scale,
         gamma_const: s.gamma_const,
         wall_refresh_deg: s.wall_refresh_deg,
+        cylinder_spread: s.cylinder_spread,
+        charge_trim: per(s.charge_trim),
+        burn_shift_deg: per(s.burn_shift_deg),
+        block_weights: per(s.block_weights),
+        follow_flow: s.follow_flow,
     };
     match Engine::new(&spec, sample_rate) {
         Ok(engine) => Box::into_raw(Box::new(EsEngine { inbox: engine.inbox(), engine })),
@@ -332,6 +355,8 @@ pub struct EsPipe {
     pub loss_db: f64,
     pub a: u32,
     pub b: u32,
+    /// its length follows `es_control_t.length_scale[channel]`; -1: fixed
+    pub channel: i32,
 }
 
 /// A node of an exhaust network (see `NodeSpec`).  `kind`: 0 junction,
@@ -351,14 +376,23 @@ pub struct EsNode {
     pub noise: f64,
     /// open end: its distance from the listener, m (<= 0: 1 m)
     pub distance: f64,
+    /// open end: its height above the ground, m (<= 0 on every end of the
+    /// network: the engine's one fixed ground echo)
+    pub height: f64,
+    /// open end: degrees between its outward axis and the listener (90:
+    /// side-on)
+    pub angle_deg: f64,
 }
 
 /// Give the exhaust valves a network to discharge into.  Returns 1, or 0 if
-/// the network is refused (the engine is then unchanged).
+/// the network is refused (the engine is then unchanged).  `ear_height`: the
+/// listener's ear above the ground, m (<= 0: 1.2; used where open ends give
+/// their heights); `jet` != 0: the open ends make jet mixing noise.
 ///
 /// # Safety
 /// `e` from `es_open`; the arrays readable for their counts; no render running.
 #[no_mangle]
+#[allow(clippy::too_many_arguments)]
 pub unsafe extern "C" fn es_attach_exhaust(
     e: *mut EsEngine,
     pipes: *const EsPipe,
@@ -367,42 +401,17 @@ pub unsafe extern "C" fn es_attach_exhaust(
     n_nodes: i32,
     t_ambient: f64,
     valve_noise: f64,
+    ear_height: f64,
+    jet: i32,
 ) -> i32 {
-    if e.is_null() || pipes.is_null() || nodes.is_null() || n_pipes <= 0 || n_nodes <= 0 {
-        return 0;
-    }
     // SAFETY: by contract.
-    let (pipes, nodes) = unsafe {
-        (
-            core::slice::from_raw_parts(pipes, n_pipes as usize),
-            core::slice::from_raw_parts(nodes, n_nodes as usize),
-        )
+    let Some(spec) = (unsafe {
+        network_spec(pipes, n_pipes, nodes, n_nodes, t_ambient, valve_noise, ear_height, jet)
+    }) else {
+        return 0;
     };
-    let mut spec = NetworkSpec { pipes: Vec::new(), nodes: Vec::new(), t_ambient, valve_noise };
-    for p in pipes {
-        spec.pipes.push(PipeSpec {
-            length: p.length,
-            area: p.area,
-            heat: p.heat,
-            loss_db: p.loss_db,
-            a: p.a,
-            b: p.b,
-        });
-    }
-    for n in nodes {
-        spec.nodes.push(match n.kind {
-            0 => NodeSpec::Junction,
-            1 if n.index >= 0 => NodeSpec::Valve { cylinder: n.index as u32 },
-            2 => NodeSpec::Orifice {
-                r: n.r,
-                k: n.k,
-                channel: n.index.max(-1),
-                throat: n.throat,
-                noise: n.noise,
-            },
-            3 => NodeSpec::Open { radius: n.radius, noise: n.noise, distance: n.distance },
-            _ => return 0,
-        });
+    if e.is_null() {
+        return 0;
     }
     // SAFETY: by contract.
     match unsafe { (*e).engine.attach_exhaust(&spec) } {
@@ -416,6 +425,7 @@ pub unsafe extern "C" fn es_attach_exhaust(
 /// # Safety
 /// As `es_attach_exhaust`.
 #[no_mangle]
+#[allow(clippy::too_many_arguments)]
 pub unsafe extern "C" fn es_attach_intake(
     e: *mut EsEngine,
     pipes: *const EsPipe,
@@ -424,10 +434,13 @@ pub unsafe extern "C" fn es_attach_intake(
     n_nodes: i32,
     t_ambient: f64,
     valve_noise: f64,
+    ear_height: f64,
+    jet: i32,
 ) -> i32 {
     // SAFETY: by contract.
-    let Some(spec) = (unsafe { network_spec(pipes, n_pipes, nodes, n_nodes, t_ambient, valve_noise) })
-    else {
+    let Some(spec) = (unsafe {
+        network_spec(pipes, n_pipes, nodes, n_nodes, t_ambient, valve_noise, ear_height, jet)
+    }) else {
         return 0;
     };
     if e.is_null() {
@@ -442,6 +455,7 @@ pub unsafe extern "C" fn es_attach_intake(
 
 /// # Safety
 /// The arrays readable for their counts.
+#[allow(clippy::too_many_arguments)]
 unsafe fn network_spec(
     pipes: *const EsPipe,
     n_pipes: i32,
@@ -449,6 +463,8 @@ unsafe fn network_spec(
     n_nodes: i32,
     t_ambient: f64,
     valve_noise: f64,
+    ear_height: f64,
+    jet: i32,
 ) -> Option<NetworkSpec> {
     if pipes.is_null() || nodes.is_null() || n_pipes <= 0 || n_nodes <= 0 {
         return None;
@@ -460,7 +476,14 @@ unsafe fn network_spec(
             core::slice::from_raw_parts(nodes, n_nodes as usize),
         )
     };
-    let mut spec = NetworkSpec { pipes: Vec::new(), nodes: Vec::new(), t_ambient, valve_noise };
+    let mut spec = NetworkSpec {
+        pipes: Vec::new(),
+        nodes: Vec::new(),
+        t_ambient,
+        valve_noise,
+        ear_height,
+        jet: jet != 0,
+    };
     for p in pipes {
         spec.pipes.push(PipeSpec {
             length: p.length,
@@ -469,6 +492,7 @@ unsafe fn network_spec(
             loss_db: p.loss_db,
             a: p.a,
             b: p.b,
+            channel: p.channel,
         });
     }
     for n in nodes {
@@ -482,7 +506,13 @@ unsafe fn network_spec(
                 throat: n.throat,
                 noise: n.noise,
             },
-            3 => NodeSpec::Open { radius: n.radius, noise: n.noise, distance: n.distance },
+            3 => NodeSpec::Open {
+                radius: n.radius,
+                noise: n.noise,
+                distance: n.distance,
+                height: n.height,
+                angle_deg: n.angle_deg,
+            },
             _ => return None,
         });
     }

@@ -12,7 +12,7 @@ use crate::control::{Control, Inbox};
 use crate::cylinder::{burn_window, Cylinder, Port, StepEnv};
 use crate::gas::{GasModel, P_ATM};
 use crate::math;
-use crate::network::{Network, NetworkSpec};
+use crate::network::{Network, NetworkSpec, LENGTH_CHANNELS};
 use crate::spec::{EngineSpec, Geom, SpecError, ValveCurve};
 
 /// The operating point is read, and its ramps re-aimed, every so many
@@ -63,7 +63,9 @@ const RUMBLE_HZ: f64 = 18.0;
 /// The ground.  Sources a third of a metre up, an ear at 1.2 m, a metre or
 /// two away: the sound also arrives off the road, 1.3 ms later and a little
 /// weaker (asphalt returns nearly all of it; the longer path and the angle
-/// take the rest).  Without it the engine plays in a void.
+/// take the rest).  Without it the engine plays in a void.  (For the block,
+/// and for a network whose open ends do not give their heights: one that
+/// does hears each end off the ground from where it really is.)
 const GROUND_DELAY: f64 = 0.0013;
 const GROUND_GAIN: f64 = 0.6;
 const GROUND_MAX: usize = 256;
@@ -81,6 +83,12 @@ const BLOCK_HIGH_HZ: f64 = 3000.0;
 /// a car the bay, the undertray and the body stand between it and someone
 /// behind the car: a further 20 dB, again an estimate.)
 const BLOCK_GAIN: f64 = 1.8e-6 / 1.5;
+/// How far the paths from the cylinders to the block's radiating surfaces
+/// differ when the engine does not say (`EngineSpec::block_weights`):
+/// standard deviation, dB.  An ENGINEERING ESTIMATE (transfer-path
+/// measurements of engines differ by a few dB from one cylinder to the
+/// next; plausible 1-4 dB).
+const BLOCK_SPREAD_DB: f64 = 2.0;
 
 /// What the engine's valves pass in one sample, all cylinders together.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -107,6 +115,13 @@ pub struct Engine {
     /// (sin, cos) of each firing angle: one sine and cosine a sample serve all cylinders
     firing_sc: Vec<(f64, f64)>,
     cyl: Vec<Cylinder>,
+    /// how the cylinders differ (`EngineSpec`)
+    spread: f64,
+    charge_trim: Vec<f64>,
+    burn_shift: Vec<f64>,
+    follow: f64,
+    /// what reaches the block's radiating surfaces of each cylinder
+    block_w: Vec<f64>,
 
     rate: f64,
     dt: f64,
@@ -152,6 +167,10 @@ pub struct Engine {
     /// share of the way to the target covered in one control block
     ease: f64,
     orifice: [f64; crate::network::ORIFICE_CHANNELS],
+    length_scale: [f64; LENGTH_CHANNELS],
+    /// the cylinders' charge spread now, and the mean of what they drew
+    spread_now: f64,
+    drawn_mean: f64,
 
     // the output stage
     level_ms: f64,
@@ -176,6 +195,24 @@ impl Engine {
         let geom = Geom::new(spec);
         let gas = GasModel { gamma_const: spec.gamma_const };
         let target = Control::default();
+        let ncyl = spec.firing_deg.len();
+        let block_w = {
+            let mut w: Vec<f64> = if spec.block_weights.is_empty() {
+                (0..ncyl)
+                    .map(|k| {
+                        let mut rng = 0xB10C_5EED_0000_0001_u64.wrapping_mul(2 * k as u64 + 1) | 1;
+                        let z = bell(&mut rng).clamp(-2.0, 2.0);
+                        math::powf(10.0, BLOCK_SPREAD_DB * z / 20.0)
+                    })
+                    .collect()
+            } else {
+                spec.block_weights.clone()
+            };
+            let ms = w.iter().map(|x| x * x).sum::<f64>() / ncyl as f64;
+            let g = 1.0 / ms.sqrt();
+            w.iter_mut().for_each(|x| *x *= g);
+            w
+        };
         let mut e = Engine {
             geom,
             gas,
@@ -187,6 +224,11 @@ impl Engine {
             firing_deg: spec.firing_deg.clone(),
             firing_sc: spec.firing_deg.iter().map(|a| math::sincos_deg(*a)).collect(),
             cyl: Vec::with_capacity(spec.firing_deg.len()),
+            spread: spec.cylinder_spread,
+            charge_trim: if spec.charge_trim.is_empty() { vec![1.0; ncyl] } else { spec.charge_trim.clone() },
+            burn_shift: if spec.burn_shift_deg.is_empty() { vec![0.0; ncyl] } else { spec.burn_shift_deg.clone() },
+            follow: spec.follow_flow,
+            block_w,
             rate: sample_rate,
             dt: 1.0 / sample_rate,
             crank: 0.0,
@@ -230,6 +272,9 @@ impl Engine {
             q_exhaust_prev: 0.0,
             ease: 1.0 - math::exp(-(CONTROL_BLOCK as f64) / (EASE_TIME * sample_rate)),
             orifice: target.orifice,
+            length_scale: target.length_scale,
+            spread_now: spec.cylinder_spread,
+            drawn_mean: 0.0,
             level_ms: 0.0,
             raw_ms: 0.0,
             peak: 0.0,
@@ -252,8 +297,9 @@ impl Engine {
     /// Allocates: not for the audio thread.
     pub fn attach_exhaust(&mut self, spec: &NetworkSpec) -> Result<(), SpecError> {
         let mut net = Network::new(spec, self.firing_deg.len(), self.rate)?;
-        net.set_gas(&self.gas, self.target.t_exhaust, &self.target.orifice, true);
+        net.set_gas(&self.gas, self.target.t_exhaust, &self.orifice, &self.length_scale, true);
         self.exhaust_net = Some(net);
+        self.rebase();
         Ok(())
     }
 
@@ -264,9 +310,35 @@ impl Engine {
     /// `Control::p_intake` no longer feeds the valves.
     pub fn attach_intake(&mut self, spec: &NetworkSpec) -> Result<(), SpecError> {
         let mut net = Network::new(spec, self.firing_deg.len(), self.rate)?;
-        net.set_gas(&self.gas, self.target.t_intake, &self.target.orifice, true);
+        net.set_gas(&self.gas, self.target.t_intake, &self.orifice, &self.length_scale, true);
         self.intake_net = Some(net);
+        self.rebase();
         Ok(())
+    }
+
+    /// One time base for every source: each network's open ends are timed
+    /// from the nearest of them all, so the intake mouth and the tailpipes
+    /// are heard with their true difference of path.
+    fn rebase(&mut self) {
+        let nearest = self
+            .exhaust_net
+            .iter()
+            .chain(self.intake_net.iter())
+            .map(|n| n.nearest())
+            .fold(f64::INFINITY, f64::min);
+        for net in self.exhaust_net.iter_mut().chain(self.intake_net.iter_mut()) {
+            net.rebase(nearest);
+        }
+    }
+
+    pub fn intake(&self) -> Option<&Network> {
+        self.intake_net.as_ref()
+    }
+
+    /// What reaches the block's radiating surfaces of each cylinder's
+    /// pressure (mean square 1).
+    pub fn block_weights(&self) -> &[f64] {
+        &self.block_w
     }
 
     pub fn exhaust(&self) -> Option<&Network> {
@@ -292,6 +364,7 @@ impl Engine {
             net.clear();
         }
         self.ground = [0.0; GROUND_MAX];
+        self.drawn_mean = 0.0;
         self.block_hp = [0.0; 2];
         self.block_lp = [0.0; 2];
         self.cyl.clear();
@@ -299,7 +372,12 @@ impl Engine {
             let th = math::wrap720_near(self.crank - self.firing_deg[k]);
             let a_in = self.intake_curve.area_after(math::wrap720_near(th - self.intake_open));
             let mut c = Cylinder::new(&self.geom, th, P_ATM, 400.0, a_in);
-            c.seed(0x0123_4567_89AB_CDEF_u64.wrapping_mul(2 * k as u64 + 1));
+            c.seed(
+                0x0123_4567_89AB_CDEF_u64.wrapping_mul(2 * k as u64 + 1),
+                self.spread,
+                self.charge_trim[k],
+                self.burn_shift[k],
+            );
             self.cyl.push(c);
         }
     }
@@ -324,11 +402,12 @@ impl Engine {
             self.p_exhaust = c.p_exhaust;
             self.pos = 0;
             self.orifice = c.orifice;
+            self.length_scale = c.length_scale;
             if let Some(net) = &mut self.exhaust_net {
-                net.set_gas(&self.gas, c.t_exhaust, &c.orifice, true);
+                net.set_gas(&self.gas, c.t_exhaust, &c.orifice, &c.length_scale, true);
             }
             if let Some(net) = &mut self.intake_net {
-                net.set_gas(&self.gas, c.t_intake, &c.orifice, true);
+                net.set_gas(&self.gas, c.t_intake, &c.orifice, &c.length_scale, true);
             }
             self.begin_block();
             self.d_rpm = 0.0;
@@ -404,6 +483,20 @@ impl Engine {
         for (now, want) in self.orifice.iter_mut().zip(t.orifice.iter()) {
             *now += (want - *now) * self.ease;
         }
+        for (now, want) in self.length_scale.iter_mut().zip(t.length_scale.iter()) {
+            *now += (want - *now) * self.ease;
+        }
+        self.spread_now = if t.spread >= 0.0 { t.spread } else { self.spread };
+        if self.follow > 0.0 {
+            // what the cylinders drew of late, on average (once all have)
+            let mut sum = 0.0;
+            let mut all = true;
+            for c in &self.cyl {
+                sum += c.drawn;
+                all &= c.drawn > 0.0;
+            }
+            self.drawn_mean = if all { sum / self.cyl.len() as f64 } else { 0.0 };
+        }
         for p in &mut self.exhaust_ports {
             p.set_temperature(&self.gas, t.t_exhaust);
         }
@@ -412,10 +505,10 @@ impl Engine {
             p.set_temperature(&self.gas, t.t_intake);
         }
         if let Some(net) = &mut self.exhaust_net {
-            net.set_gas(&self.gas, t.t_exhaust, &self.orifice, false);
+            net.set_gas(&self.gas, t.t_exhaust, &self.orifice, &self.length_scale, false);
         }
         if let Some(net) = &mut self.intake_net {
-            net.set_gas(&self.gas, t.t_intake, &self.orifice, false);
+            net.set_gas(&self.gas, t.t_intake, &self.orifice, &self.length_scale, false);
         }
         // the loudness curve (s.6.6): played level = reference
         // x (physical level / reference)^dynamics
@@ -513,6 +606,9 @@ impl Engine {
             burn_start: self.burn_start,
             burn_len: self.burn_len,
             ccv: self.target.ccv,
+            spread: self.spread_now,
+            follow: self.follow,
+            drawn_mean: self.drawn_mean,
         };
         let cut = self.target.fuel_cut;
         let mut out = Sample::default();
@@ -530,32 +626,40 @@ impl Engine {
             out.q_exhaust += qe;
             out.q_intake += qi;
         }
-        // what leaves the open ends is a monopole: p = (dq/dt) / (4 pi r)
-        let dq = match &mut self.exhaust_net {
+        // what leaves the open ends is a monopole: p = (dq/dt) / (4 pi r);
+        // `dq` goes off the ground with the block, `dq_own` has its own
+        // echoes in it already
+        let (mut dq, mut dq_own) = (0.0, 0.0);
+        match &mut self.exhaust_net {
             Some(net) => {
                 net.scatter(&self.q_valve);
                 out.q_tail = net.q_out;
-                net.dq_out
+                if net.own_ground() {
+                    dq_own += net.dq_out;
+                } else {
+                    dq += net.dq_out;
+                }
             }
             None => {
                 out.q_tail = out.q_exhaust;
-                (out.q_exhaust - self.q_exhaust_prev) * self.rate
+                dq = (out.q_exhaust - self.q_exhaust_prev) * self.rate;
             }
-        };
+        }
         self.q_exhaust_prev = out.q_exhaust;
         // the intake mouth is a source too
-        let dq = match &mut self.intake_net {
-            Some(net) => {
-                net.scatter(&self.q_intake_back);
-                dq + net.dq_out
+        if let Some(net) = &mut self.intake_net {
+            net.scatter(&self.q_intake_back);
+            if net.own_ground() {
+                dq_own += net.dq_out;
+            } else {
+                dq += net.dq_out;
             }
-            None => dq,
-        };
-        // the block: all the cylinder pressures, through the band the
-        // structure passes
+        }
+        // the block: each cylinder's pressure by its own path to the
+        // radiating surfaces, through the band the structure passes
         let mut pc = 0.0;
-        for c in &self.cyl {
-            pc += c.p;
+        for (c, w) in self.cyl.iter().zip(self.block_w.iter()) {
+            pc += w * c.p;
         }
         let (kh, kl) = self.block_k;
         self.block_hp[0] += kh * (pc - self.block_hp[0]);
@@ -569,7 +673,8 @@ impl Engine {
         let at = self.ground_at;
         self.ground[at] = direct;
         let p = direct
-            + GROUND_GAIN * self.ground[(at + GROUND_MAX - self.ground_lag) & (GROUND_MAX - 1)];
+            + GROUND_GAIN * self.ground[(at + GROUND_MAX - self.ground_lag) & (GROUND_MAX - 1)]
+            + dq_own * (1.0 / (4.0 * core::f64::consts::PI));
         self.ground_at = (at + 1) & (GROUND_MAX - 1);
         // what is played: without the rumble
         self.rumble[0] += self.rumble_k * (p - self.rumble[0]);
@@ -618,6 +723,21 @@ impl Engine {
             right[i] = v;
         }
     }
+}
+
+/// A number from a bell curve of unit variance (four uniforms summed).
+fn bell(rng: &mut u64) -> f64 {
+    let mut s = 0.0;
+    for _ in 0..4 {
+        // xorshift64*
+        let mut x = *rng;
+        x ^= x >> 12;
+        x ^= x << 25;
+        x ^= x >> 27;
+        *rng = x;
+        s += (x.wrapping_mul(0x2545_F491_4F6C_DD1D) >> 11) as f64 * (1.0 / 9007199254740992.0);
+    }
+    (s - 2.0) * 1.732_050_807_568_877_2
 }
 
 /// Straight up to 0.7 of full scale, then bending so that nothing passes 1.

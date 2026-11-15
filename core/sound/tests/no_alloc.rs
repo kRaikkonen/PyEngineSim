@@ -44,7 +44,7 @@ fn rendering_and_publishing_never_allocate() {
     let inbox = e.inbox();
     let shape = |c: Control, vanes: f64| Control {
         p_exhaust: P_ATM,
-        orifice: [vanes, 1.0, 1.0, 1.0],
+        orifice: [vanes, 1.0, 1.0, 1.0, 1.0, 1.0],
         ccv: 0.05,
         level_ref: 0.5,
         dynamics: 0.5,
@@ -68,5 +68,25 @@ fn rendering_and_publishing_never_allocate() {
     }
     let after = ALLOCATIONS.load(Ordering::Relaxed);
     assert_eq!(after - before, 0, "the render path allocated");
+    assert!(l.iter().all(|v| v.is_finite()));
+
+    // and with every option on: jet noise, heights, a length channel, the
+    // charge following the flow, a spread set from the operating point
+    let mut e = running_a3_everything(48_000.0, &Control { charge: 3.0e-4, ..cruise(1500.0, 0.4 * P_ATM) }, 3.0);
+    let inbox = e.inbox();
+    let before = ALLOCATIONS.load(Ordering::Relaxed);
+    for block in 0..1500 {
+        if block % 50 == 0 {
+            let mut c = points[(block / 50) % points.len()];
+            c.charge = 3.0e-4;
+            c.length_scale = [1.0 + 0.1 * (block % 7) as f64, 1.0];
+            c.spread = 0.01 * (block % 5) as f64;
+            inbox.publish(c);
+        }
+        let n = [64, 256, 512, 37][block % 4];
+        e.render(&mut l[..n], &mut r[..n]);
+    }
+    let after = ALLOCATIONS.load(Ordering::Relaxed);
+    assert_eq!(after - before, 0, "the render path allocated (everything on)");
     assert!(l.iter().all(|v| v.is_finite()));
 }

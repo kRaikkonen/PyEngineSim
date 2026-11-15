@@ -29,6 +29,17 @@
 //! one way (Earnshaw): what arrives now left earlier or later by
 //! `delay x (gamma + 1)/(2 gamma) x p' / p`.
 //!
+//! Where a later part of the wave would arrive before an earlier one, the
+//! two have met in a shock.  Every sample sent in is a characteristic with
+//! its own arrival time; where they would cross they merge, keeping their
+//! sum (pool-adjacent-violators: the sticky-particle form of Burgers'
+//! equation, Brenier and Grenier 1998, whose clusters sit exactly where
+//! Whitham's equal-area rule puts the shock and move at the mean of the
+//! two sides' speeds).  So a front steepens into a one-sample jump at the
+//! distance theory says, and from there on the shock eats the wave: a
+//! sawtooth that decays as 1 / (1 + x / x_shock), its harmonics falling as
+//! 1 / n (Blackstock 1966).  Mass is kept over every cycle.
+//!
 //! Flow noise (s.6.4) is not a layer added afterwards.  Wherever the flow
 //! loses pressure -- through the valve seat, through an orifice, out of the
 //! tail -- that loss is turbulent and fluctuates by a few per cent of
@@ -42,7 +53,23 @@ use crate::math;
 use crate::spec::SpecError;
 
 /// How many `Control::orifice` channels there are.
-pub const ORIFICE_CHANNELS: usize = 4;
+pub const ORIFICE_CHANNELS: usize = 6;
+
+/// How many `Control::length_scale` channels there are, and how far a
+/// channelled pipe may be stretched or shrunk.
+pub const LENGTH_CHANNELS: usize = 2;
+pub const LENGTH_SCALE_MIN: f64 = 0.5;
+pub const LENGTH_SCALE_MAX: f64 = 2.0;
+
+/// The ground under every source of a network that gives its heights:
+/// dense asphalt, acoustically hard (ISO 9613-2 counts it G = 0, a perfect
+/// reflector); 0.95 leaves something for its texture and the spherical
+/// wave at grazing angles.
+pub const GROUND_REFLECTION: f64 = 0.95;
+/// An open end whose height is not given stands this high (a road car's
+/// tailpipe), m; the listener's ear, when not given.
+pub const DEFAULT_SOURCE_HEIGHT: f64 = 0.33;
+pub const DEFAULT_EAR_HEIGHT: f64 = 1.2;
 
 /// A change the control block asks for is spread over this many samples.
 const RAMP: u32 = crate::engine::CONTROL_BLOCK as u32;
@@ -70,6 +97,9 @@ pub struct PipeSpec {
     /// the nodes at its two ends
     pub a: u32,
     pub b: u32,
+    /// >= 0: its length is multiplied by `Control::length_scale[channel]`
+    /// (a variable-length intake runner); -1: fixed
+    pub channel: i32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -87,7 +117,17 @@ pub enum NodeSpec {
     /// far it is from the listener, m (<= 0: 1 m).  Two tailpipes are two
     /// sources: what cancels between them where they are equally far does
     /// not cancel anywhere else.
-    Open { radius: f64, noise: f64, distance: f64 },
+    ///
+    /// `height`: m above the ground.  > 0 on any open end of a network: that
+    /// network hears each of its ends twice, straight and off the ground
+    /// from its own height (an end left at <= 0 then stands 0.33 m up);
+    /// <= 0 on all of them: the engine's one fixed ground echo.
+    ///
+    /// `angle_deg`: between the pipe's outward axis and the line to the
+    /// listener.  Above k a sin(angle) = 1 an end beams (piston directivity,
+    /// 2 J1(x) / x with x = k a sin(angle)): off the axis the rise with
+    /// frequency stops there, on it it goes on.  90 = side-on.
+    Open { radius: f64, noise: f64, distance: f64, height: f64, angle_deg: f64 },
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -98,6 +138,12 @@ pub struct NetworkSpec {
     pub t_ambient: f64,
     /// rms fluctuation of the flow through a valve seat, as a fraction
     pub valve_noise: f64,
+    /// the listener's ear above the ground, m (<= 0: 1.2); used only where
+    /// open ends give their heights
+    pub ear_height: f64,
+    /// do its open ends make the mixing noise of the jet they blow into the
+    /// air (`jet_source`)
+    pub jet: bool,
 }
 
 impl NetworkSpec {
@@ -118,7 +164,9 @@ impl NetworkSpec {
                 && p.area > 1.0e-7
                 && p.area <= 10.0
                 && (0.0..=1.0).contains(&p.heat)
-                && (0.0..=2000.0).contains(&p.loss_db);
+                && (0.0..=2000.0).contains(&p.loss_db)
+                && p.channel >= -1
+                && (p.channel as i64) < LENGTH_CHANNELS as i64;
             if !ok {
                 return bad(format!("pipe {i}: {p:?}"));
             }
@@ -155,13 +203,16 @@ impl NetworkSpec {
                         && (0.0..=10.0).contains(&throat)
                         && (0.0..=0.5).contains(&noise)
                 }
-                NodeSpec::Open { radius, noise, distance } => {
+                NodeSpec::Open { radius, noise, distance, height, angle_deg } => {
                     c == 1
                         && radius.is_finite()
                         && radius > 1.0e-4
                         && (0.0..=0.5).contains(&noise)
                         && distance.is_finite()
                         && distance <= 30.0
+                        && height.is_finite()
+                        && height <= 10.0
+                        && (0.0..=180.0).contains(&angle_deg)
                 }
             };
             if !ok {
@@ -177,8 +228,31 @@ impl NetworkSpec {
         if !(0.0..=0.5).contains(&self.valve_noise) {
             return bad(format!("valve noise {}", self.valve_noise));
         }
+        if !(self.ear_height.is_finite() && self.ear_height <= 10.0) {
+            return bad(format!("ear height {}", self.ear_height));
+        }
         Ok(())
     }
+}
+
+/// One sample sent into a steepening line, or several that have met in a
+/// shock: when it (they) arrive, their mean value, how many samples it
+/// holds, the first of them (a count of samples written), the values of its
+/// first and last sample -- the states just before and just after the shock
+/// -- and when those two would have arrived on their own (`at0`, `at1`: in
+/// samples written, and `phi0`, `phi1`: in delays).
+#[derive(Clone, Copy, Default)]
+struct Char {
+    at: f64,
+    v: f64,
+    n: f64,
+    first: usize,
+    v0: f64,
+    v1: f64,
+    at0: f64,
+    at1: f64,
+    phi0: f64,
+    phi1: f64,
 }
 
 /// One direction of a pipe: a delay with a fractional tap (cubic Lagrange:
@@ -186,6 +260,7 @@ impl NetworkSpec {
 struct Line {
     buf: Vec<f64>,
     mask: usize,
+    /// samples written so far
     w: usize,
     /// samples
     delay: f64,
@@ -199,20 +274,34 @@ struct Line {
     /// the loss: one pole, gain 1 at 0 Hz
     b: f64,
     lp: f64,
-    /// steepening: the fraction a pascal of wave shortens the delay by
-    /// ((gamma + 1) / (2 gamma p), 0: a linear pipe), the steady part of
-    /// what arrives (which is flow, not wave) and what arrived last sample
+    /// steepening: the fraction a small pascal of wave shortens the delay
+    /// by ((gamma + 1) / (2 gamma p), 0: a linear pipe), and the steady part
+    /// of what arrives (which is flow, not wave); for a large one, the
+    /// pressure the gas stands at, (gamma - 1) / (2 gamma) and
+    /// (gamma + 1) / (gamma - 1) (`arrival`)
     k_nl: f64,
     dc: f64,
-    last: f64,
-    last2: f64,
-    /// the delay the last sample was read at
-    d_now: f64,
+    p_stand: f64,
+    g_exp: f64,
+    g_fac: f64,
+    /// (1 + e)^g_exp as a [3/3] Pade approximant (`pade33`)
+    pade: [f64; 6],
+    /// the characteristics in flight, in the order they arrive: a ring
+    /// (from `ch_at`, `ch_len` of them); the first is the last to have
+    /// arrived
+    ch: Vec<Char>,
+    ch_mask: usize,
+    ch_at: usize,
+    ch_len: usize,
 }
 
 impl Line {
     fn new(max_delay: f64) -> Self {
-        let n = ((max_delay.ceil() as usize) + 8).next_power_of_two();
+        // a characteristic is in flight for at most 1.4 delays (`write`):
+        // room for the taps to read that far back, and for that many
+        // characteristics
+        let n = (((1.45 * max_delay).ceil() as usize) + 8).next_power_of_two();
+        let nc = n;
         let mut l = Line {
             buf: vec![0.0; n],
             mask: n - 1,
@@ -226,9 +315,14 @@ impl Line {
             lp: 0.0,
             k_nl: 0.0,
             dc: 0.0,
-            last: 0.0,
-            last2: 0.0,
-            d_now: MIN_DELAY,
+            p_stand: 101_325.0,
+            g_exp: 0.2 / 2.8,
+            g_fac: 2.4 / 0.4,
+            pade: pade33(0.2 / 2.8),
+            ch: vec![Char::default(); nc],
+            ch_mask: nc - 1,
+            ch_at: 0,
+            ch_len: 0,
         };
         l.set_delay(MIN_DELAY);
         l
@@ -238,15 +332,19 @@ impl Line {
     /// next `over` samples (a step every control block would be a tone at
     /// the block rate).
     fn aim_delay(&mut self, d: f64, over: u32) {
-        let d = d.max(MIN_DELAY).min((self.buf.len() - 4) as f64);
+        let d = d.max(MIN_DELAY).min(self.max_delay());
         if over == 0 {
             self.left = 0;
             self.set_delay(d);
-            self.d_now = d;
         } else {
             self.glide = (d - self.delay) / over as f64;
             self.left = if self.glide != 0.0 { over } else { 0 };
         }
+    }
+
+    #[inline(always)]
+    fn max_delay(&self) -> f64 {
+        (self.buf.len() - 4) as f64
     }
 
     fn set_delay(&mut self, d: f64) {
@@ -255,6 +353,19 @@ impl Line {
         }
         self.delay = d;
         (self.first, self.h) = taps(d);
+    }
+
+    /// The four taps from age `first` on, with weights `h`.
+    #[inline(always)]
+    fn tap(&self, first: usize, h: &[f64; 4]) -> f64 {
+        // the sample written last (at w - 1) is one sample old
+        let i = self.w.wrapping_sub(first);
+        let b = &self.buf;
+        let m = self.mask;
+        h[0] * b[i & m]
+            + h[1] * b[i.wrapping_sub(1) & m]
+            + h[2] * b[i.wrapping_sub(2) & m]
+            + h[3] * b[i.wrapping_sub(3) & m]
     }
 
     /// What arrives at the far end this sample.  `k_mean`: per sample, for
@@ -268,50 +379,160 @@ impl Line {
             self.left -= 1;
             self.set_delay(self.delay + self.glide);
         }
-        // How much sooner the wave now arriving got here than a small one
-        // would have: judged by the two samples before it (their mean -- a
-        // guess that alternates from sample to sample cancels in it).
-        //
-        // Where a front has steepened into a shock, "what left when" has
-        // three answers and this guess would jump between them: noise.  So
-        // the point the line is read at never moves more than `SLEW`
-        // samples a sample -- a front compresses up to that rate and no
-        // faster.  Shocks therefore form later than they should; the fix is
-        // a proper shock (equal areas), not a higher rate.
-        const SLEW: f64 = 0.7;
-        let x = self.k_nl * (0.5 * (self.last + self.last2) - self.dc);
-        let small = x.abs() * self.delay < 1.0e-4 && (self.d_now - self.delay).abs() < 1.0e-4;
-        let (first, h) = if self.k_nl == 0.0 || small {
-            self.d_now = self.delay;
-            (self.first, self.h)
-        } else {
-            let want = self.delay * (1.0 - x.clamp(-0.4, 0.4));
-            let d = want
-                .clamp(self.d_now - SLEW, self.d_now + SLEW)
-                .max(MIN_DELAY)
-                .min((self.buf.len() - 4) as f64);
-            self.d_now = d;
-            taps(d)
-        };
-        // the sample written last (at w - 1) is one sample old
-        let i = self.w.wrapping_sub(first);
-        let b = &self.buf;
-        let m = self.mask;
-        let y = h[0] * b[i & m]
-            + h[1] * b[i.wrapping_sub(1) & m]
-            + h[2] * b[i.wrapping_sub(2) & m]
-            + h[3] * b[i.wrapping_sub(3) & m];
+        let y = if self.k_nl == 0.0 { self.tap(self.first, &self.h) } else { self.read_steep() };
         self.dc += k_mean * (y - self.dc);
-        self.last2 = self.last;
-        self.last = y;
         y
+    }
+
+    /// A steepening line, between the last characteristic to arrive and the
+    /// next.  Two neighbouring samples still apart: the time between their
+    /// arrivals maps onto the time between their sending, read there with
+    /// the cubic taps (so a wave too small to steepen comes out as from a
+    /// plain delay).  A shock on either side: straight across to it.
+    #[inline(always)]
+    fn read_steep(&mut self) -> f64 {
+        let now = self.w as f64;
+        let m = self.ch_mask;
+        while self.ch_len >= 2 && self.ch[(self.ch_at + 1) & m].at <= now {
+            self.ch_at = (self.ch_at + 1) & m;
+            self.ch_len -= 1;
+        }
+        let l = self.ch[self.ch_at];
+        if self.ch_len < 2 || l.at > now {
+            // nothing has arrived yet (a line just started)
+            return self.tap(self.first, &self.h);
+        }
+        let r = self.ch[(self.ch_at + 1) & m];
+        let f = (now - l.at) / (r.at - l.at);
+        if l.n == 1.0 && r.n == 1.0 {
+            // sent at l.first + f: that many samples ago
+            let d = self.w.wrapping_sub(l.first) as f64 - f;
+            if (d - self.delay).abs() < 1.0e-9 {
+                return self.tap(self.first, &self.h);
+            }
+            if d >= MIN_DELAY && d <= self.max_delay() {
+                let (first, h) = taps(d);
+                return self.tap(first, &h);
+            }
+            return l.v + f * (r.v - l.v);
+        }
+        // A shock on one side or both: the smooth wave runs from the state
+        // just after the one behind to the state just before the one ahead
+        // (no sample-wide ramp across a shock: the waves either side of a
+        // strong one are samples apart).  A shock within half a sample
+        // shares that sample by where it falls in it -- the step, box-
+        // filtered, so its place is kept to a fraction of a sample.
+        let mut y = l.v1 + f * (r.v0 - l.v1);
+        if l.n > 1.0 && now - l.at < 0.5 {
+            let part = 0.5 - (now - l.at);
+            y += part * (l.v0 - y);
+        }
+        if r.n > 1.0 && r.at - now < 0.5 {
+            let part = 0.5 - (r.at - now);
+            y += part * (r.v1 - y);
+        }
+        y
+    }
+
+    /// When a part of the wave `dp` Pa above the gas arrives, in delays.
+    ///
+    /// A simple wave (Riemann, exact for one travelling one way in an
+    /// isentropic gas) moves its gas at u = 2 (c - c0) / (gamma - 1), with
+    /// c = c0 (p / p0)^((gamma - 1) / (2 gamma)), and travels at u + c =
+    /// c0 + (gamma + 1) / (gamma - 1) (c - c0).  To first order in dp that
+    /// is Earnshaw's delay x (1 - (gamma + 1) / (2 gamma) dp / p0); a pulse
+    /// of half the pressure it stands at is 40 % slower to steepen than that
+    /// says, a rarefaction faster.  (Between the arrival at once and 1.4
+    /// delays: gas cannot be emptied faster than it can flow.)
+    #[inline(always)]
+    fn arrival(&self, dp: f64) -> f64 {
+        let e = dp / self.p_stand;
+        let a = self.k_nl * self.p_stand;
+        if (a * e).abs() * self.delay < 1.0e-5 {
+            // a wave this small moves its arrival by less than 1e-5 of a
+            // sample: first order is exact to far below that
+            return 1.0 - a * e;
+        }
+        let rg = if e > -0.5 && e < 1.0 {
+            // (within 1e-5 of the power there, and cheap)
+            let q = &self.pade;
+            (1.0 + e * (q[0] + e * (q[1] + e * q[2]))) / (1.0 + e * (q[3] + e * (q[4] + e * q[5])))
+        } else {
+            math::powf((1.0 + e).max(0.02), self.g_exp)
+        };
+        (1.0 / (1.0 + self.g_fac * (rg - 1.0)).max(1.0e-3)).clamp(0.35, 1.4)
+    }
+
+    /// `a` and `b` (sent after it, arriving no later) as one shock.
+    ///
+    /// Where it stands is what keeps their mass.  Between the
+    /// characteristics of the first and the last sample the wave holds what
+    /// they held when sent, plus what the wave's law of motion moves across
+    /// such a pair of characteristics, delay x [u phi(u) - integral of phi]
+    /// from u0 to u1 (u: the wave above the steady part; phi: its arrival in
+    /// delays).  Arriving as u0 up to the shock and u1 after it, that fixes
+    /// the shock (the Rankine-Hugoniot condition of the same law; with
+    /// Earnshaw's linear phi it is where the equal-area rule puts it).  Where
+    /// the jump is too small to place it so, at the mean of their arrivals.
+    #[inline(always)]
+    fn merge(&self, a: &Char, b: &Char) -> Char {
+        let n = a.n + b.n;
+        let sum = a.v * a.n + b.v * b.n;
+        let mean_at = (a.at * a.n + b.at * b.n) / n;
+        let (u0, u1) = (a.v0 - self.dc, b.v1 - self.dc);
+        let jump = u1 - u0;
+        let mut at = mean_at;
+        if jump.abs() > 1.0e-6 * self.p_stand {
+            let (p0, p1) = (a.phi0, b.phi1);
+            let pm = self.arrival(0.5 * (u0 + u1));
+            // integral of phi from u0 to u1 (Simpson: phi is smooth)
+            let int_phi = jump * (p0 + 4.0 * pm + p1) / 6.0;
+            let moved = self.delay * (u1 * p1 - u0 * p0 - int_phi);
+            let held = sum - n * self.dc;
+            let t = (u1 * (b.at1 + 0.5) - u0 * (a.at0 - 0.5) - held - moved) / jump;
+            let (lo, hi) = (a.at.min(b.at) - 1.0, a.at.max(b.at) + 1.0);
+            if t >= lo && t <= hi {
+                at = t;
+            }
+        }
+        // (never before now: what has been heard stays heard)
+        let at = at.max(self.w as f64 + 0.25);
+        Char { at, v: sum / n, n, first: a.first, v0: a.v0, v1: b.v1, at0: a.at0, at1: b.at1, phi0: a.phi0, phi1: b.phi1 }
     }
 
     /// Send a wave in at the near end.
     #[inline(always)]
     fn write(&mut self, x: f64) {
         self.lp = x + self.b * (self.lp - x);
-        self.buf[self.w & self.mask] = self.lp;
+        let v = self.lp;
+        self.buf[self.w & self.mask] = v;
+        if self.k_nl != 0.0 {
+            // When it arrives: the sooner the higher it is (Earnshaw).  If
+            // that is no later than the one sent before it, it has caught
+            // that one up: the two go on as one, a shock, at the mean of
+            // both -- and so on back while that still overtakes.  (The one
+            // that arrived last is never touched: what was heard stays.)
+            let phi = self.arrival(v - self.dc);
+            let at = self.w as f64 + self.delay * phi;
+            let mut c = Char { at, v, n: 1.0, first: self.w, v0: v, v1: v, at0: at, at1: at, phi0: phi, phi1: phi };
+            let m = self.ch_mask;
+            let now = self.w as f64;
+            while self.ch_len > 0 {
+                let top = self.ch[(self.ch_at + self.ch_len - 1) & m];
+                if top.at < c.at || (self.ch_len == 1 && top.at <= now) {
+                    break;
+                }
+                c = self.merge(&top, &c);
+                self.ch_len -= 1;
+            }
+            if self.ch_len == self.ch.len() {
+                // (cannot happen: the ring holds two delays of samples)
+                self.ch_at = (self.ch_at + 1) & m;
+                self.ch_len -= 1;
+            }
+            self.ch[(self.ch_at + self.ch_len) & m] = c;
+            self.ch_len += 1;
+        }
         self.w = self.w.wrapping_add(1);
     }
 
@@ -319,14 +540,12 @@ impl Line {
         self.buf.iter_mut().for_each(|v| *v = 0.0);
         self.lp = 0.0;
         self.dc = 0.0;
-        self.last = 0.0;
-        self.last2 = 0.0;
-        self.d_now = self.delay;
+        self.ch_len = 0;
     }
 
     /// What has been sent in and has not yet come out, Pa samples: tap k
     /// has still to read the newest `first + k` samples, and the loss filter
-    /// owes b / (1 - b) of its state.
+    /// owes b / (1 - b) of its state.  (Exact for the linear pipe.)
     fn held(&self) -> f64 {
         let mut s = 0.0;
         let mut run = 0.0;
@@ -340,6 +559,37 @@ impl Line {
         }
         s + self.b / (1.0 - self.b) * self.lp
     }
+}
+
+/// (1 + e)^a as the [3/3] Pade approximant: (1 + p1 e + p2 e^2 + p3 e^3) /
+/// (1 + q1 e + q2 e^2 + q3 e^3), returned as [p1, p2, p3, q1, q2, q3]; it
+/// matches the power's series to e^6.
+fn pade33(a: f64) -> [f64; 6] {
+    // the binomial series c_k = a (a - 1) ... (a - k + 1) / k!
+    let mut c = [1.0; 7];
+    for k in 1..7 {
+        c[k] = c[k - 1] * (a - (k - 1) as f64) / k as f64;
+    }
+    // c_k + q1 c_{k-1} + q2 c_{k-2} + q3 c_{k-3} = 0 for k = 4, 5, 6
+    let m = [[c[3], c[2], c[1]], [c[4], c[3], c[2]], [c[5], c[4], c[3]]];
+    let r = [-c[4], -c[5], -c[6]];
+    let det = |m: &[[f64; 3]; 3]| {
+        m[0][0] * (m[1][1] * m[2][2] - m[1][2] * m[2][1]) - m[0][1] * (m[1][0] * m[2][2] - m[1][2] * m[2][0])
+            + m[0][2] * (m[1][0] * m[2][1] - m[1][1] * m[2][0])
+    };
+    let d = det(&m);
+    let mut q = [0.0; 3];
+    for (j, qj) in q.iter_mut().enumerate() {
+        let mut mj = m;
+        for i in 0..3 {
+            mj[i][j] = r[i];
+        }
+        *qj = det(&mj) / d;
+    }
+    let p1 = c[1] + q[0];
+    let p2 = c[2] + q[0] * c[1] + q[1];
+    let p3 = c[3] + q[0] * c[2] + q[1] * c[1] + q[2];
+    [p1, p2, p3, q[0], q[1], q[2]]
 }
 
 /// The four taps of a delay of `d` samples: the age of the first, and the
@@ -409,6 +659,22 @@ impl Hiss {
         let u = self.q_abs / (self.rho * self.area);
         let hi = (0.2 * u / d + 150.0).min(0.4 * rate);
         let lo = (0.03 * u / d + 40.0).min(0.5 * hi);
+        self.set_band(lo, hi, rate);
+    }
+
+    /// The mixing noise of a jet of diameter `d`, m: centred on a Strouhal
+    /// number f d / U of 0.2 (Tam, Golebiowski and Seiner 1996: the
+    /// similarity spectra of jet noise peak at 0.1-0.3 and fall off about
+    /// an octave and a half either side), two poles above, one below.
+    fn retune_jet(&mut self, d: f64, rate: f64) {
+        let u = self.q_abs / (self.rho * self.area).max(1.0e-12);
+        let fp = 0.2 * u / d;
+        let hi = (2.8 * fp + 60.0).min(0.4 * rate);
+        let lo = (0.35 * fp + 20.0).min(0.5 * hi);
+        self.set_band(lo, hi, rate);
+    }
+
+    fn set_band(&mut self, lo: f64, hi: f64, rate: f64) {
         let a_lp = 1.0 - math::exp(-2.0 * core::f64::consts::PI * hi / rate);
         let a_hp = 1.0 - math::exp(-2.0 * core::f64::consts::PI * lo / rate);
         // the band follows the 20 ms mean of the flow, itself eased over
@@ -455,9 +721,20 @@ struct Node {
     rad_k: f64,
     rad: f64,
     /// an open end as the listener has it: 1 / distance, and the samples
-    /// its sound takes to arrive after the nearest end's
+    /// its sound takes to arrive after the nearest source's (of this
+    /// network or, after `rebase`, of every network the engine has)
     near: f64,
     late: usize,
+    /// its distance, m, and its echo off the ground: reflection / the
+    /// image's distance, and how many samples after the direct sound
+    /// (0, 0: no echo of its own)
+    dist: f64,
+    near_g: f64,
+    lag_g: usize,
+    /// mixing noise of the jet leaving it (`NetworkSpec::jet`): its band,
+    /// the exit's diameter, m
+    jet: Hiss,
+    diam: f64,
     /// an orifice's resistance now, and its change per sample while a
     /// control block re-aims it
     r_now: f64,
@@ -509,6 +786,15 @@ pub struct Network {
     /// that sum, by the sample it arrives in
     later: [f64; LATE_MAX],
     later_at: usize,
+    /// do the open ends carry their own ground echo (they gave heights)
+    own_ground: bool,
+    /// do the open ends make jet mixing noise
+    jet_on: bool,
+    /// the air outside: density, kg/m^3, and speed of sound, m/s
+    rho_air: f64,
+    c_air: f64,
+    /// what `Control::length_scale` the channelled pipes stand at
+    length_scale: [f64; LENGTH_CHANNELS],
 }
 
 /// The speed of sound, m/s.
@@ -524,7 +810,8 @@ impl Network {
         let c_cold = c_of(&gas, spec.t_ambient.min(250.0));
         let mut lines = Vec::with_capacity(2 * spec.pipes.len());
         for p in &spec.pipes {
-            let d = p.length / c_cold * rate;
+            let stretch = if p.channel >= 0 { LENGTH_SCALE_MAX } else { 1.0 };
+            let d = stretch * p.length / c_cold * rate;
             lines.push(Line::new(d));
             lines.push(Line::new(d));
         }
@@ -582,9 +869,11 @@ impl Network {
                 mach_per_q: 0.0,
                 steady: 0.0,
                 rad_k: match *n {
-                    NodeSpec::Open { radius, .. } => {
+                    NodeSpec::Open { radius, angle_deg, .. } => {
+                        // the corner where k a sin(angle) = 1 (side-on: k a = 1)
                         let c_air = c_of(&gas, spec.t_ambient);
-                        1.0 - math::exp(-c_air / (radius * rate))
+                        let (sin, _) = math::sincos_deg(angle_deg);
+                        1.0 - math::exp(-c_air / (radius * sin.max(0.02) * rate))
                     }
                     _ => 1.0,
                 },
@@ -594,6 +883,14 @@ impl Network {
                     _ => 1.0,
                 },
                 late: 0,
+                dist: 0.0,
+                near_g: 0.0,
+                lag_g: 0,
+                jet: Hiss { amount: 1.0, rho: 1.0, a_lp: 1.0, gain: 1.0, ..Hiss::default() },
+                diam: match *n {
+                    NodeSpec::Open { radius, .. } => 2.0 * radius,
+                    _ => 0.0,
+                },
                 r_now: 0.0,
                 k_now: 0.0,
                 d_r: 0.0,
@@ -608,9 +905,24 @@ impl Network {
         };
         let nearest = spec.nodes.iter().filter_map(far).fold(f64::INFINITY, f64::min);
         let c_air = c_of(&gas, spec.t_ambient);
+        let own_ground =
+            spec.nodes.iter().any(|n| matches!(*n, NodeSpec::Open { height, .. } if height > 0.0));
+        let ear = if spec.ear_height > 0.0 { spec.ear_height } else { DEFAULT_EAR_HEIGHT };
         for (node, n) in nodes.iter_mut().zip(spec.nodes.iter()) {
             if let Some(d) = far(n) {
-                node.late = (((d - nearest) / c_air * rate).round() as usize).min(LATE_MAX - 1);
+                node.dist = d;
+                if own_ground {
+                    // the image of the end in the road: the same horizontal
+                    // distance, the heights added instead of subtracted
+                    let h = match *n {
+                        NodeSpec::Open { height, .. } if height > 0.0 => height,
+                        _ => DEFAULT_SOURCE_HEIGHT,
+                    };
+                    let dh2 = (d * d - (ear - h) * (ear - h)).max(0.0);
+                    let r_g = (dh2 + (ear + h) * (ear + h)).sqrt().max(d);
+                    node.near_g = GROUND_REFLECTION / r_g;
+                    node.lag_g = (((r_g - d) / c_air * rate).round() as usize).clamp(1, LATE_MAX / 2);
+                }
             }
         }
         let mut net = Network {
@@ -633,8 +945,14 @@ impl Network {
             dq_out: 0.0,
             later: [0.0; LATE_MAX],
             later_at: 0,
+            own_ground,
+            jet_on: spec.jet,
+            rho_air: crate::gas::P_ATM / (R_GAS * spec.t_ambient),
+            c_air,
+            length_scale: [1.0; LENGTH_CHANNELS],
         };
-        net.set_gas(&gas, 700.0, &[1.0; ORIFICE_CHANNELS], true);
+        net.rebase(nearest);
+        net.set_gas(&gas, 700.0, &[1.0; ORIFICE_CHANNELS], &[1.0; LENGTH_CHANNELS], true);
         Ok(net)
     }
 
@@ -654,6 +972,9 @@ impl Network {
             n.hiss.lp = 0.0;
             n.hiss.lp2 = 0.0;
             n.hiss.hp = 0.0;
+            n.jet.lp = 0.0;
+            n.jet.lp2 = 0.0;
+            n.jet.hp = 0.0;
             n.steady = 0.0;
             n.rad = 0.0;
         }
@@ -665,6 +986,35 @@ impl Network {
 
     pub fn pipes(&self) -> usize {
         self.pipes.len()
+    }
+
+    /// The distance of its nearest open end from the listener, m.
+    pub fn nearest(&self) -> f64 {
+        self.nodes
+            .iter()
+            .filter(|n| matches!(n.kind, Kind::Open { .. }))
+            .map(|n| n.dist)
+            .fold(f64::INFINITY, f64::min)
+    }
+
+    /// Time every open end from a source `nearest` m from the listener (the
+    /// nearest of all the networks an engine has, so that its intake and
+    /// its exhaust keep their true difference of path).  Not for the audio
+    /// thread while sound is in flight: what is on its way is not moved.
+    pub fn rebase(&mut self, nearest: f64) {
+        let k = self.rate / self.c_air;
+        for n in &mut self.nodes {
+            if let Kind::Open { .. } = n.kind {
+                let late = ((n.dist - nearest).max(0.0) * k).round() as usize;
+                n.late = late.min(LATE_MAX / 2 - 1);
+            }
+        }
+    }
+
+    /// Does this network hear its open ends off the ground itself (they
+    /// gave heights), or leave that to the engine's one echo?
+    pub fn own_ground(&self) -> bool {
+        self.own_ground
     }
 
     /// The wave arriving this sample at an end of pipe `i` (its downstream
@@ -701,6 +1051,7 @@ impl Network {
         gas: &GasModel,
         t_port: f64,
         orifice: &[f64; ORIFICE_CHANNELS],
+        length_scale: &[f64; LENGTH_CHANNELS],
         jump: bool,
     ) {
         let over = if jump { 0 } else { RAMP };
@@ -718,6 +1069,9 @@ impl Network {
                 }
             }
             n.hiss.retune(self.rate);
+            if self.jet_on && n.diam > 0.0 {
+                n.jet.retune_jet(n.diam, self.rate);
+            }
         }
         if self.steepening {
             // (gamma + 1) / (2 gamma p) of the gas in each pipe, at the
@@ -728,15 +1082,25 @@ impl Network {
                     continue;
                 }
                 let g = gas.gamma(p.t);
-                let stands = 101_325.0 + self.lines[2 * i].dc + self.lines[2 * i + 1].dc;
-                let k = (g + 1.0) / (2.0 * g * stands.max(30_000.0));
-                self.lines[2 * i].k_nl = k;
-                self.lines[2 * i + 1].k_nl = k;
+                let stands = (101_325.0 + self.lines[2 * i].dc + self.lines[2 * i + 1].dc).max(30_000.0);
+                let k = (g + 1.0) / (2.0 * g * stands);
+                for l in &mut self.lines[2 * i..2 * i + 2] {
+                    l.k_nl = k;
+                    l.p_stand = stands;
+                    let g_exp = (g - 1.0) / (2.0 * g);
+                    if g_exp != l.g_exp {
+                        l.pade = pade33(g_exp);
+                    }
+                    l.g_exp = g_exp;
+                    l.g_fac = (g + 1.0) / (g - 1.0);
+                }
             }
         }
-        if t_port == self.t_port && !jump {
+        let rescale = *length_scale != self.length_scale;
+        if t_port == self.t_port && !jump && !rescale {
             return;
         }
+        self.length_scale = *length_scale;
         let mut settled = true;
         for (i, p) in self.pipes.iter_mut().enumerate() {
             let want = self.t_ambient + p.spec.heat * (t_port - self.t_ambient).max(0.0);
@@ -744,7 +1108,7 @@ impl Network {
             if t != want {
                 settled = false;
             }
-            if t == p.t {
+            if t == p.t && !(rescale && p.spec.channel >= 0) {
                 continue;
             }
             p.t = t;
@@ -757,9 +1121,14 @@ impl Network {
             // as T^0.35) plus what the spec adds
             let radius = (p.spec.area / core::f64::consts::PI).sqrt();
             let wall = 9.42e-4 / radius * math::powf(t / 300.0, 0.35);
-            let kappa = (wall + p.spec.loss_db / 8.686) * p.spec.length;
+            let length = if p.spec.channel >= 0 {
+                p.spec.length * length_scale[p.spec.channel as usize]
+            } else {
+                p.spec.length
+            };
+            let kappa = (wall + p.spec.loss_db / 8.686) * length;
             let b = loss_pole(kappa, self.rate);
-            let d = p.spec.length / c * self.rate;
+            let d = length / c * self.rate;
             for l in &mut self.lines[2 * i..2 * i + 2] {
                 l.aim_delay(d, over);
                 l.b = b;
@@ -774,6 +1143,8 @@ impl Network {
             // at the pressure outside
             let pipe = &self.pipes[(e[0] / 2) as usize];
             n.hiss.rho = 101_325.0 / (R_GAS * pipe.t);
+            n.jet.rho = n.hiss.rho;
+            n.jet.area = 0.25 * core::f64::consts::PI * n.diam * n.diam;
             // Mach number of the gas in that pipe per kg/s through it
             n.mach_per_q = 1.0 / (n.hiss.rho * pipe.spec.area * c_of(gas, pipe.t));
             if let Kind::Open { radius, b0, b1, a1, .. } = &mut n.kind {
@@ -925,7 +1296,25 @@ impl Network {
                         let q = (a_in - back) * self.y[e];
                         q_out += q;
                         n.rad += n.rad_k * ((q - *q_prev) * self.rate - n.rad);
-                        self.later[(at + n.late) & (LATE_MAX - 1)] += n.rad * n.near;
+                        // and the jet it makes outside: Lighthill's eighth
+                        // power, quasi-steady on the flow of this moment
+                        let mut src = n.rad;
+                        if self.jet_on {
+                            let mut x = self.rng;
+                            x ^= x >> 12;
+                            x ^= x << 25;
+                            x ^= x >> 27;
+                            self.rng = x;
+                            let u = (x.wrapping_mul(0x2545_F491_4F6C_DD1D) >> 11) as f64
+                                * (1.0 / 9007199254740992.0);
+                            let white = (u - 0.5) * 3.464_101_615_137_754_6;
+                            let shaped = n.jet.next(white, q, k_mean);
+                            src += jet_source(q, &n.jet, n.diam, self.rho_air, self.c_air) * shaped;
+                        }
+                        self.later[(at + n.late) & (LATE_MAX - 1)] += src * n.near;
+                        if n.near_g > 0.0 {
+                            self.later[(at + n.late + n.lag_g) & (LATE_MAX - 1)] += src * n.near_g;
+                        }
                         *q_prev = q;
                     }
                 }
@@ -947,6 +1336,51 @@ impl Network {
             m += (self.lines[2 * i].held() + self.lines[2 * i + 1].held()) * per;
         }
         m
+    }
+}
+
+/// Jet mixing noise.  Lighthill's eighth-power law for the acoustic power
+/// of a subsonic jet, W = K rho_a U^8 D^2 / c_a^5 with K = 3e-5 (Lighthill
+/// 1954; the measured range is 3e-5 to 1.2e-4), times the density factor of
+/// a hot jet, (rho_j / rho_a)^w with w = 3 M^3.5 / (0.6 + M^3.5) - 1 (SAE
+/// ARP876, after Hoch et al. 1973: a hot jet at low Mach number is LOUDER
+/// than a cold one), radiated evenly: p_rms^2 = rho_a c_a W / (4 pi r^2).
+/// Quasi-steady in the flow of each sample (an exhaust pulse lasts some
+/// milliseconds, an eddy at the exit a fraction of one), nothing while air
+/// is drawn in.  Returned in the network's units (4 pi r p, kg/s^2) per unit
+/// of the shaped noise.  Not modelled: the jet's directivity (loudest some
+/// 30 degrees off its axis).
+#[inline(always)]
+fn jet_source(q: f64, jet: &Hiss, d: f64, rho_a: f64, c_a: f64) -> f64 {
+    const K_LIGHTHILL: f64 = 3.0e-5;
+    if q <= 0.0 || jet.area <= 0.0 {
+        return 0.0;
+    }
+    let u = q / (jet.rho * jet.area);
+    let m = (u / c_a).min(1.0);
+    let m35 = math::powf(m, 3.5);
+    let w = 3.0 * m35 / (0.6 + m35) - 1.0;
+    let hot = math::powf(jet.rho / rho_a, 0.5 * w);
+    let u2 = u * u;
+    (4.0 * core::f64::consts::PI * K_LIGHTHILL).sqrt() * rho_a * d * u2 * u2 / (c_a * c_a) * hot
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_pade_power_is_the_power() {
+        for a in [0.10, 0.125, 0.143, 0.2] {
+            let q = pade33(a);
+            let mut worst: f64 = 0.0;
+            for i in 0..=1500 {
+                let e = -0.5 + i as f64 * 0.001;
+                let p = (1.0 + e * (q[0] + e * (q[1] + e * q[2]))) / (1.0 + e * (q[3] + e * (q[4] + e * q[5])));
+                worst = worst.max((p / (1.0 + e).powf(a) - 1.0).abs());
+            }
+            assert!(worst < 1.0e-5, "a {a}: {worst}");
+        }
     }
 }
 

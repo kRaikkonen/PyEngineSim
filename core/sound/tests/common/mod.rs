@@ -58,6 +58,11 @@ pub fn a3(cylinders: usize) -> EngineSpec {
         heat_scale: 1.0,
         gamma_const: 0.0,
         wall_refresh_deg: 1.0,
+        cylinder_spread: 0.03,
+        charge_trim: vec![],
+        burn_shift_deg: vec![],
+        block_weights: vec![],
+        follow_flow: 0.0,
     }
 }
 
@@ -77,6 +82,11 @@ pub fn racing(cylinders: usize) -> EngineSpec {
         heat_scale: 1.0,
         gamma_const: 0.0,
         wall_refresh_deg: 1.0,
+        cylinder_spread: 0.03,
+        charge_trim: vec![],
+        burn_shift_deg: vec![],
+        block_weights: vec![],
+        follow_flow: 0.0,
     }
 }
 
@@ -131,7 +141,7 @@ pub struct Plumber {
 
 impl Plumber {
     pub fn new() -> Self {
-        Plumber { spec: NetworkSpec { pipes: Vec::new(), nodes: Vec::new(), t_ambient: 293.0, valve_noise: 0.0 } }
+        Plumber { spec: NetworkSpec { pipes: Vec::new(), nodes: Vec::new(), t_ambient: 293.0, valve_noise: 0.0, ear_height: 0.0, jet: false } }
     }
 
     pub fn node(&mut self, n: NodeSpec) -> u32 {
@@ -142,13 +152,13 @@ impl Plumber {
     /// A pipe from node `a` to a new junction, which is returned.
     pub fn pipe(&mut self, a: u32, length: f64, area: f64, heat: f64, loss_db: f64) -> u32 {
         let b = self.node(NodeSpec::Junction);
-        self.spec.pipes.push(PipeSpec { length, area, heat, loss_db, a, b });
+        self.spec.pipes.push(PipeSpec { length, area, heat, loss_db, a, b, channel: -1 });
         b
     }
 
     /// A pipe between two nodes that exist.
     pub fn join(&mut self, a: u32, b: u32, length: f64, area: f64, heat: f64, loss_db: f64) {
-        self.spec.pipes.push(PipeSpec { length, area, heat, loss_db, a, b });
+        self.spec.pipes.push(PipeSpec { length, area, heat, loss_db, a, b, channel: -1 });
     }
 
     /// Turn a junction into something else.
@@ -234,7 +244,7 @@ pub fn a3_exhaust_with(noise: f64) -> NetworkSpec {
     // rear silencer: 10 l across the car, wool-lined
     let n = p.chamber(n, a, 0.45, 0.022, 0.34, 15.0, circle(0.050), 0.008 * noise);
     let n = p.pipe(n, 0.45, circle(0.050), 0.30, 0.0);
-    p.make(n, NodeSpec::Open { radius: 0.025, noise: 0.008 * noise, distance: 0.0 });
+    p.make(n, NodeSpec::Open { radius: 0.025, noise: 0.008 * noise, distance: 0.0, height: 0.0, angle_deg: 90.0 });
     p.spec
 }
 
@@ -261,5 +271,43 @@ pub fn running_a3(rate: f64, c: &Control, cycles: f64) -> Engine {
     for k in 0..e.cylinders().len() {
         e.cylinder_mut(k).ledger = Default::default();
     }
+    e
+}
+
+/// Four runners into one plenum, a neck, a duct, a mouth 2 m from the
+/// listener; runner 0 of diameter `d0` (the others 40 mm).
+pub fn a3_intake(d0: f64) -> NetworkSpec {
+    let mut p = Plumber::new();
+    let plenum = p.node(NodeSpec::Junction);
+    for k in 0..4 {
+        let v = p.node(NodeSpec::Valve { cylinder: k });
+        p.join(v, plenum, 0.30, circle(if k == 0 { d0 } else { 0.040 }), 0.0, 2.0);
+    }
+    let n = p.pipe(plenum, 0.30, 0.004, 0.0, 2.0);
+    let n = p.pipe(n, 0.40, circle(0.07), 0.0, 0.0);
+    p.make(n, NodeSpec::Open { radius: 0.035, noise: 0.0, distance: 2.0, height: 0.0, angle_deg: 90.0 });
+    p.spec
+}
+
+/// A running A3 with every option of the core on: flow noise, jet noise,
+/// heights over the ground, an intake with a runner on a length channel,
+/// the charge following the flow.
+pub fn running_a3_everything(rate: f64, c: &Control, cycles: f64) -> Engine {
+    let mut ex = a3_exhaust_with(1.0);
+    ex.jet = true;
+    for n in &mut ex.nodes {
+        if let NodeSpec::Open { height, angle_deg, .. } = n {
+            *height = 0.35;
+            *angle_deg = 30.0;
+        }
+    }
+    let mut inl = a3_intake(0.036);
+    inl.pipes[0].channel = 0;
+    let spec = EngineSpec { follow_flow: 0.7, ..a3(4) };
+    let mut e = Engine::new(&spec, rate).expect("spec");
+    e.attach_exhaust(&ex).expect("exhaust");
+    e.attach_intake(&inl).expect("intake");
+    e.force_control(c);
+    e.prime(cycles);
     e
 }

@@ -9,9 +9,27 @@ drawn pulse, no reverb, no AGC.  What the phone will play is this same
 library given the same record (docs/REDESIGN_V2.md s.4, s.6).
 
 What speaks: the exhaust, the intake mouth (where a car has an intake
-written), and both once more off the ground.  NOT yet: the engine block and
-its mechanical noise, a turbo whistle, the cabin.  The listener stands 1 m
-behind the car, half a metre off its centre line.
+written), the block's combustion noise, and all of it once more off the
+ground.  NOT yet: mechanical noise, a turbo whistle, the cabin.  The
+listener stands 1 m behind the car, half a metre off its centre line.
+
+A car module (engine_sim/v2cars) may also define, beyond exhaust / intake /
+burn:
+
+    cylinders(eng) -> dict       how its cylinders differ, any of
+        spread          standard deviation of their charge (default 0.03)
+        charge_trim     [multiplier of each cylinder's charge], 0.85-1.15
+        burn_shift_deg  [degrees each one's burn runs late], -5..5
+        block_weights   [each one's path to the block's surfaces], 0.25-4
+        follow_flow     0-1, how far each one's share of the charge follows
+                        what it drew through its own runner
+    operating(sim, op) -> op     the operating point (a dict of
+        corelib.control() arguments) after the defaults: may set
+        ``spread`` (now), ``length_scale`` (variable runners) and the free
+        orifice channels 3-5 of ``orifice`` (its own valves)
+
+and its networks may give each open end ``height`` / ``angle_deg``, each
+pipe a length ``channel``, the network ``ear_height`` and ``jet``.
 """
 from __future__ import annotations
 
@@ -68,7 +86,7 @@ def operating_point(sim, net=None, intake=None):
             if c:
                 cut |= 1 << i
 
-    orifice = [1.0, 1.0, 1.0, 1.0]
+    orifice = [1.0] * corelib.ORIFICE_CHANNELS
     if net is not None and net.turbine_k > 0.0 and rpm > 50.0:
         # the turbine's vanes (or its gate) sit where the turbo machine says
         # the turbine inlet pressure is: its orifice takes that drop at the
@@ -91,10 +109,13 @@ def operating_point(sim, net=None, intake=None):
         # a shut bypass valve passes next to nothing (its loss x 3000)
         is_open = rpm >= net.flap_rpm or load >= net.flap_load
         orifice[core_exhaust.CH_FLAP] = 1.0 if is_open else 3000.0
-    return dict(rpm=rpm, p_intake=p_man, t_intake=315.0, p_exhaust=P_ATM,
-                t_exhaust=min(max(t_ex, 400.0), 1400.0), charge=charge,
-                lam=afr / 14.7, ca50_deg=ca50, burn_deg=burn_deg,
-                fuel_cut=cut, orifice=orifice, ccv=ccv)
+    op = dict(rpm=rpm, p_intake=p_man, t_intake=315.0, p_exhaust=P_ATM,
+              t_exhaust=min(max(t_ex, 400.0), 1400.0), charge=charge,
+              lam=afr / 14.7, ca50_deg=ca50, burn_deg=burn_deg,
+              fuel_cut=cut, orifice=orifice, ccv=ccv)
+    if m is not None and hasattr(m, "operating"):
+        op = m.operating(sim, op)
+    return op
 
 
 def burn(eng, rpm, load):
@@ -114,6 +135,19 @@ def burn(eng, rpm, load):
     return ca50, burn_deg, ccv
 
 
+def apply_cylinders(spec, d):
+    """A car module's ``cylinders(eng)`` dict onto a CoreSpec."""
+    d = dict(d or {})
+    known = {"spread": "cylinder_spread", "charge_trim": "charge_trim",
+             "burn_shift_deg": "burn_shift_deg", "block_weights": "block_weights",
+             "follow_flow": "follow_flow"}
+    for k, v in d.items():
+        if k not in known:
+            raise KeyError("cylinders(): unknown key %r" % (k,))
+        setattr(spec, known[k], list(v) if isinstance(v, (list, tuple)) else float(v))
+    return spec
+
+
 class CoreVoice:
     """One car playing through the core."""
 
@@ -123,6 +157,10 @@ class CoreVoice:
         self.rate = float(rate)
         eng = sim.engine
         self.spec = core_spec.spec_from_engine(eng)
+        from . import v2cars
+        m = v2cars.module(key)
+        if m is not None and hasattr(m, "cylinders"):
+            apply_cylinders(self.spec, m.cylinders(eng))
         sim.v2_key = key
         self.net = core_exhaust.exhaust_for(key, eng)
         self.core = corelib.Core(self.spec, self.rate)

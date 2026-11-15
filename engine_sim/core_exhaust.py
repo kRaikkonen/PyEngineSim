@@ -29,9 +29,14 @@ from dataclasses import dataclass, field
 
 JUNCTION, VALVE, ORIFICE, OPEN = 0, 1, 2, 3
 
-# control channels of the orifices
+# control channels of the orifices (0-5): 0 turbine, 1 exhaust flap,
+# 2 throttle; 3-5 free for a car's own valves (intake flaps, a second exhaust
+# valve), set by its `operating` hook
 CH_TURBINE = 0
 CH_FLAP = 1
+CH_FREE = (3, 4, 5)
+# length channels (0-1) of pipes that change length (variable runners)
+LENGTH_CHANNELS = 2
 
 # Flow noise: how much each turbulent loss fluctuates, rms over mean.
 # STARTING VALUES, not measurements: chosen so that at the rated point the
@@ -52,6 +57,7 @@ class Pipe:
     a: int
     b: int
     name: str = ""
+    channel: int = -1          # >= 0: length x Control.length_scale[channel]
 
 
 @dataclass
@@ -64,6 +70,10 @@ class Node:
     throat: float = 0.0       # orifice: the passage its flow noise is made in, m^2
     noise: float = 0.0        # rms fluctuation of the turbulent loss, as a fraction
     distance: float = 0.0     # open end: metres from the listener (0: 1 m)
+    height: float = 0.0       # open end: metres above the ground (> 0 on any end:
+                              #   each end is heard off the ground from its own height)
+    angle_deg: float = 90.0   # open end: its outward axis against the line to the
+                              #   listener (90 side-on; it beams above k a sin = 1)
 
 
 @dataclass
@@ -80,6 +90,11 @@ class Network:
     flap_load: float = 0.0
     # the throttle orifice wide open (intake networks)
     throttle_k: float = 0.0
+    # the listener's ear above the ground, m (0: 1.2), where open ends give
+    # their heights; and whether the open ends make jet mixing noise
+    # (Lighthill's U^8 law, literature constant -- not a level to tune)
+    ear_height: float = 0.0
+    jet: bool = False
     note: str = ""
 
     # ---- building
@@ -377,6 +392,30 @@ LISTENER_OFFSET = 0.5
 def _far(x):
     """Metres from the listener to an outlet ``x`` m left of the centre line."""
     return math.hypot(1.0, x - LISTENER_OFFSET)
+
+
+LISTENER_BEHIND = 1.0
+EAR_HEIGHT = 1.2
+
+
+def outlet(x, height, y=0.0, axis=(0.0, -1.0, 0.0), behind=LISTENER_BEHIND,
+           offset=LISTENER_OFFSET, ear=EAR_HEIGHT):
+    """Where an open end is, as the core wants it: the keyword arguments
+    ``distance``, ``height`` and ``angle_deg`` of an OPEN node.
+
+    ``x``: metres left of the centre line; ``height``: above the ground;
+    ``y``: metres ahead of the rear of the car (an intake mouth further
+    forward); ``axis``: the direction the end points (x left, y forward, z
+    up; the default straight back).  The listener stands ``behind`` m
+    behind the rear, ``offset`` m left of the centre line, ear at ``ear`` m.
+    Give the network ``ear_height=ear`` as well."""
+    dx, dy, dz = offset - x, -behind - y, ear - height
+    d = math.sqrt(dx * dx + dy * dy + dz * dz)
+    ax, ay, az = axis
+    na = math.sqrt(ax * ax + ay * ay + az * az)
+    cosang = (dx * ax + dy * ay + dz * az) / (d * na)
+    angle = math.degrees(math.acos(max(-1.0, min(1.0, cosang))))
+    return dict(distance=d, height=height, angle_deg=angle)
 
 
 def _banks(eng):

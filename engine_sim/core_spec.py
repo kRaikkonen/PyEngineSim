@@ -89,6 +89,16 @@ class CoreSpec:
     heat_scale: float = 1.0
     gamma_const: float = 0.0
     wall_refresh_deg: float = 1.0
+    # how the cylinders differ (core EngineSpec): the standard deviation of
+    # their charge; what is known of each (charge multiplier, burn degrees
+    # late); each one's path to the block's radiating surfaces (empty: drawn,
+    # 2 dB spread); how far each one's share of the charge follows what it
+    # drew (0-1)
+    cylinder_spread: float = 0.03
+    charge_trim: list = field(default_factory=list)
+    burn_shift_deg: list = field(default_factory=list)
+    block_weights: list = field(default_factory=list)
+    follow_flow: float = 0.0
     notes: dict = field(default_factory=dict)
 
     @property

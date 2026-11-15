@@ -22,7 +22,7 @@
 extern "C" {
 #endif
 
-#define ES_ABI_VERSION 4u
+#define ES_ABI_VERSION 5u
 
 typedef struct es_engine es_engine;
 
@@ -48,6 +48,13 @@ typedef struct {
     double heat_scale;          /* 1 = Hohenberg as published, 0 = adiabatic walls */
     double gamma_const;         /* 0 = gamma(T); > 0 = this constant */
     double wall_refresh_deg;    /* wall heat-transfer coefficient re-evaluated every so many degrees */
+    double cylinder_spread;     /* standard deviation of the cylinders' charge, 0-0.2 (0.03 if not known) */
+    const double *charge_trim;  /* NULL, or one per cylinder: known multiplier of its charge, 0.85-1.15 */
+    const double *burn_shift_deg; /* NULL, or one per cylinder: degrees its burn runs late, -5..5 */
+    const double *block_weights;  /* NULL (drawn, 2 dB spread), or one per cylinder, 0.25-4:
+                                     its path to the block's radiating surfaces */
+    double follow_flow;         /* 0-1: how far each cylinder's share of the charge follows
+                                   what it drew through its own valve (total: the tables') */
 } es_spec_t;
 
 /* One operating point. */
@@ -64,8 +71,11 @@ typedef struct {
     double burn_deg;            /* 10-90 % burn duration, degrees */
     double intake_phase_deg;    /* cam phasing: degrees LATER */
     double exhaust_phase_deg;
-    double orifice[4];          /* multipliers of the network orifices that name a
+    double orifice[6];          /* multipliers of the network orifices that name a
                                    channel (turbine vanes, a flap): 1 = as built */
+    double length_scale[2];     /* multipliers of the length of the network pipes that
+                                   name a channel (variable runners), 0.5-2 */
+    double spread;              /* the cylinders' charge spread now; < 0: the spec's */
     double ccv;                 /* cycle-to-cycle variation of the burn, about the
                                    coefficient of variation of the indicated work */
     double level_ref;           /* Pa rms at 1 m (ear-weighted) that plays at 0.2 rms
@@ -83,6 +93,7 @@ typedef struct {
     double heat;                /* 0 = the air outside .. 1 = the gas in the port */
     double loss_db;             /* absorption beyond a bare wall, dB/m at 1 kHz */
     uint32_t a, b;              /* the nodes at its ends */
+    int32_t channel;            /* its length follows length_scale[channel]; -1: fixed */
 } es_pipe_t;
 
 enum { ES_JUNCTION = 0, ES_VALVE = 1, ES_ORIFICE = 2, ES_OPEN = 3 };
@@ -101,6 +112,11 @@ typedef struct {
     double noise;               /* orifice, open end: rms fluctuation of the turbulent
                                    loss, as a fraction of it */
     double distance;            /* open end: metres from the listener (<= 0: 1 m) */
+    double height;              /* open end: metres above the ground; > 0 on any end: the
+                                   network hears each end off the ground from its own
+                                   height (an end at <= 0 then stands 0.33 m up) */
+    double angle_deg;           /* open end: degrees between its outward axis and the
+                                   listener (90: side-on); it beams above k a sin = 1 */
 } es_node_t;
 
 /* One cylinder's state and running totals. */
@@ -124,21 +140,26 @@ int32_t es_control(const es_engine *e, const es_control_t *c);
 
 /* Give the exhaust valves a network to discharge into.  Returns 1, or 0 if
  * it is refused (the engine is then unchanged).  `valve_noise`: rms
- * fluctuation of the flow through a valve seat, as a fraction. */
+ * fluctuation of the flow through a valve seat, as a fraction;
+ * `ear_height`: the listener's ear above the ground, m (<= 0: 1.2);
+ * `jet` != 0: its open ends make jet mixing noise (Lighthill).  Every
+ * network's open ends are timed from the nearest source of them all. */
 int32_t es_attach_exhaust(es_engine *e, const es_pipe_t *pipes, int32_t n_pipes,
                           const es_node_t *nodes, int32_t n_nodes,
-                          double t_ambient, double valve_noise);
+                          double t_ambient, double valve_noise,
+                          double ear_height, int32_t jet);
 
 /* The same for the intake valves: runners, plenum, throttle (an orifice on a
  * control channel), airbox, a mouth open to the air. */
 int32_t es_attach_intake(es_engine *e, const es_pipe_t *pipes, int32_t n_pipes,
                          const es_node_t *nodes, int32_t n_nodes,
-                         double t_ambient, double valve_noise);
+                         double t_ambient, double valve_noise,
+                         double ear_height, int32_t jet);
 
 /* Render n frames.  No allocation, no lock, no system call.
  * The sound pressure 1 m from the open ends of the exhaust (with no network:
- * from the bare exhaust valves), through the loudness curve and a limiter
- * that only protects.  Exhaust only so far: no intake, no engine block. */
+ * from the bare exhaust valves), the intake mouth and the block, through the
+ * loudness curve and a limiter that only protects. */
 void es_render(es_engine *e, float *left, float *right, int32_t n);
 
 /* Jump to an operating point and run `cycles` engine cycles silently. */

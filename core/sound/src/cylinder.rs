@@ -114,11 +114,22 @@ pub struct StepEnv<'a> {
     pub burn_len: f64,
     /// cycle-to-cycle variation (`Control::ccv`)
     pub ccv: f64,
+    /// standard deviation of the cylinders' charge about their mean, now
+    pub spread: f64,
+    /// how far a cylinder's share of the charge follows what it drew
+    /// (`EngineSpec::follow_flow`), and the mean of what they all drew of
+    /// late, kg (0: not known yet)
+    pub follow: f64,
+    pub drawn_mean: f64,
 }
 
 /// Standard deviation of the cylinders of one engine about their mean
-/// charge (see `Cylinder::seed`).
+/// charge when the engine does not say (`EngineSpec::cylinder_spread`).
 pub const CYLINDER_SPREAD: f64 = 0.03;
+
+/// A cylinder's share of the charge never follows its own breathing
+/// further than this from the mean.
+pub const FOLLOW_LIMIT: f64 = 0.15;
 
 /// (start, length) in crank degrees of the Wiebe burn whose 50 % point is at
 /// `ca50_deg` after firing TDC and whose 10-90 % takes `burn_deg`.
@@ -177,6 +188,12 @@ pub struct Cylinder {
     own_charge: f64,
     own_shift: f64,
     own_stretch: f64,
+    /// where it sits in the random spread of the charge (unit variance),
+    /// and the multiplier the engine knows of (`EngineSpec::charge_trim`)
+    own_z: f64,
+    trim: f64,
+    /// fresh gas it trapped of late (the last few cycles, kg; 0: none yet)
+    pub drawn: f64,
 
     // the walls
     h_wall: f64,
@@ -361,6 +378,9 @@ impl Cylinder {
             own_charge: 1.0,
             own_shift: 0.0,
             own_stretch: 1.0,
+            own_z: 0.0,
+            trim: 1.0,
+            drawn: 0.0,
             h_wall: 0.0,
             h_since: f64::INFINITY,
             intake_area_prev: intake_area,
@@ -580,9 +600,23 @@ impl Cylinder {
 
         // ---- the intake valve has just shut: the charge is trapped
         if self.intake_area_prev > 0.0 && a_in <= 0.0 {
+            // what it drew this cycle, through its own valve against its own
+            // pipes' waves
+            let fresh = self.m - self.m_burned;
+            if fresh > 0.0 {
+                self.drawn = if self.drawn > 0.0 { self.drawn + 0.3 * (fresh - self.drawn) } else { fresh };
+            }
             if e.charge > 0.0 {
-                // the breathing tables' charge, not this model's own
-                self.m = self.m_burned + e.charge * self.own_charge;
+                // the breathing tables' charge, not this model's own: its
+                // share by what is known of it and its place in the spread,
+                // and -- as far as asked -- by what it drew against the rest
+                self.own_charge = self.trim * (1.0 + e.spread * self.own_z);
+                let mut share = self.own_charge;
+                if e.follow > 0.0 && e.drawn_mean > 0.0 && self.drawn > 0.0 {
+                    let r = math::powf(self.drawn / e.drawn_mean, e.follow);
+                    share *= r.clamp(1.0 - FOLLOW_LIMIT, 1.0 + FOLLOW_LIMIT);
+                }
+                self.m = self.m_burned + e.charge * share;
                 p = self.m * R_GAS * t / v1;
             }
             self.armed = true;
@@ -598,18 +632,25 @@ impl Cylinder {
         (q_ex, -q_in)
     }
 
-    /// Give this cylinder its own random sequence.
-    pub fn seed(&mut self, s: u64) {
+    /// Give this cylinder its own random sequence, its place in the spread
+    /// of an engine whose cylinders differ by `spread` (standard deviation
+    /// of the charge), and what is known of it: `trim` x the charge, a burn
+    /// `shift_deg` late.
+    pub fn seed(&mut self, s: u64, spread: f64, trim: f64, shift_deg: f64) {
         self.rng = (s ^ 0x9E37_79B9_7F4A_7C15).max(1);
         // No two cylinders of an engine are alike: runner and port castings,
         // injector flow, where the cylinder sits in the plenum and the water
         // jacket.  Measured engines spread 2-5 % in the work of their
-        // cylinders.  Here: 3 % in the charge, 1.5 degrees in the burn, 5 %
-        // in its speed (standard deviations), fixed per cylinder.  It is
-        // what gives an even-firing engine its orders below the firing one.
-        self.own_charge = 1.0 + CYLINDER_SPREAD * self.bell().clamp(-2.0, 2.0);
-        self.own_shift = 50.0 * CYLINDER_SPREAD * self.bell().clamp(-2.0, 2.0);
-        self.own_stretch = math::exp(1.7 * CYLINDER_SPREAD * self.bell().clamp(-2.0, 2.0));
+        // cylinders.  Here, by default: 3 % in the charge, 1.5 degrees in
+        // the burn, 5 % in its speed (standard deviations), fixed per
+        // cylinder.  It is what gives an even-firing engine its orders below
+        // the firing one.
+        self.own_z = self.bell().clamp(-2.0, 2.0);
+        self.trim = trim;
+        self.own_charge = trim * (1.0 + spread * self.own_z);
+        self.own_shift = shift_deg + 50.0 * spread * self.bell().clamp(-2.0, 2.0);
+        self.own_stretch = math::exp(1.7 * spread * self.bell().clamp(-2.0, 2.0));
+        self.drawn = 0.0;
     }
 
     /// A number from a bell curve of unit variance (four uniforms summed).

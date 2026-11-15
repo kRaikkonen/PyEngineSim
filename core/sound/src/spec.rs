@@ -115,6 +115,26 @@ pub struct EngineSpec {
     /// the wall heat-transfer coefficient is re-evaluated every so many
     /// crank degrees; 0 = every sample
     pub wall_refresh_deg: f64,
+    /// how far the cylinders of this engine differ, as the standard
+    /// deviation of their charge (their burns spread with it: 50 x this in
+    /// degrees of phase, 1.7 x this in the log of the duration).  Measured
+    /// engines spread 2-5 % in the work of their cylinders; 0.03 when not
+    /// known.  0-0.2.
+    pub cylinder_spread: f64,
+    /// what is KNOWN of each cylinder against the others, on top of the
+    /// random spread: a multiplier of its charge (0.85-1.15) and degrees its
+    /// burn runs late (-5..5).  Empty: none.  Else one per cylinder.
+    pub charge_trim: Vec<f64>,
+    pub burn_shift_deg: Vec<f64>,
+    /// how much of each cylinder's pressure reaches the radiating surfaces
+    /// of the block (its own place in the structure), 0.25-4, scaled so that
+    /// their mean square is 1.  Empty: drawn per cylinder, 2 dB standard
+    /// deviation (an ENGINEERING ESTIMATE of transfer-path spread).
+    pub block_weights: Vec<f64>,
+    /// 0-1: how far each cylinder's share of the charge follows what it
+    /// really drew through its own valve, against the others (0: the
+    /// tables alone).  The engine's total stays the tables'.
+    pub follow_flow: f64,
 }
 
 impl EngineSpec {
@@ -152,6 +172,25 @@ impl EngineSpec {
         }
         if !(self.wall_refresh_deg.is_finite() && self.wall_refresh_deg >= 0.0) {
             return bad("wall_refresh_deg must be >= 0");
+        }
+        if !(self.cylinder_spread.is_finite() && (0.0..=0.2).contains(&self.cylinder_spread)) {
+            return bad(format!("cylinder_spread {} is not in 0..0.2", self.cylinder_spread));
+        }
+        let n = self.firing_deg.len();
+        let per = |v: &Vec<f64>, what: &str, lo: f64, hi: f64| -> Result<(), SpecError> {
+            if !(v.is_empty() || v.len() == n) {
+                return bad(format!("{what}: {} values for {n} cylinders", v.len()));
+            }
+            if v.iter().any(|x| !(x.is_finite() && (lo..=hi).contains(x))) {
+                return bad(format!("{what}: a value outside {lo}..{hi}"));
+            }
+            Ok(())
+        };
+        per(&self.charge_trim, "charge_trim", 0.85, 1.15)?;
+        per(&self.burn_shift_deg, "burn_shift_deg", -5.0, 5.0)?;
+        per(&self.block_weights, "block_weights", 0.25, 4.0)?;
+        if !(self.follow_flow.is_finite() && (0.0..=1.0).contains(&self.follow_flow)) {
+            return bad(format!("follow_flow {} is not in 0..1", self.follow_flow));
         }
         Ok(())
     }
@@ -249,6 +288,11 @@ mod tests {
             heat_scale: 1.0,
             gamma_const: 0.0,
             wall_refresh_deg: 1.0,
+            cylinder_spread: 0.03,
+            charge_trim: vec![],
+            burn_shift_deg: vec![],
+            block_weights: vec![],
+            follow_flow: 0.0,
         };
         s.validate().unwrap();
         let g = Geom::new(&s);

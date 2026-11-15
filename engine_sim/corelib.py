@@ -18,8 +18,10 @@ from ctypes import POINTER, Structure, c_double, c_float, c_int, c_uint32, c_uin
 
 import numpy as np
 
-ABI_VERSION = 4
+ABI_VERSION = 5
 P_ATM = 101325.0
+ORIFICE_CHANNELS = 6
+LENGTH_CHANNELS = 2
 
 
 class EsValve(Structure):
@@ -33,7 +35,10 @@ class EsSpec(Structure):
                 ("firing_deg", POINTER(c_double)), ("cylinders", c_int),
                 ("exhaust", EsValve), ("intake", EsValve),
                 ("wall_temp", c_double), ("heat_scale", c_double),
-                ("gamma_const", c_double), ("wall_refresh_deg", c_double)]
+                ("gamma_const", c_double), ("wall_refresh_deg", c_double),
+                ("cylinder_spread", c_double),
+                ("charge_trim", POINTER(c_double)), ("burn_shift_deg", POINTER(c_double)),
+                ("block_weights", POINTER(c_double)), ("follow_flow", c_double)]
 
 
 class EsControl(Structure):
@@ -44,20 +49,22 @@ class EsControl(Structure):
                 ("charge", c_double), ("lambda_", c_double),
                 ("ca50_deg", c_double), ("burn_deg", c_double),
                 ("intake_phase_deg", c_double), ("exhaust_phase_deg", c_double),
-                ("orifice", c_double * 4), ("ccv", c_double),
+                ("orifice", c_double * 6), ("length_scale", c_double * 2),
+                ("spread", c_double), ("ccv", c_double),
                 ("level_ref", c_double), ("dynamics", c_double), ("volume", c_double),
                 ("fuel_cut", c_uint64)]
 
 
 class EsPipe(Structure):
     _fields_ = [("length", c_double), ("area", c_double), ("heat", c_double),
-                ("loss_db", c_double), ("a", c_uint32), ("b", c_uint32)]
+                ("loss_db", c_double), ("a", c_uint32), ("b", c_uint32),
+                ("channel", c_int)]
 
 
 class EsNode(Structure):
     _fields_ = [("kind", c_int), ("index", c_int), ("r", c_double), ("k", c_double),
                 ("radius", c_double), ("throat", c_double), ("noise", c_double),
-                ("distance", c_double)]
+                ("distance", c_double), ("height", c_double), ("angle_deg", c_double)]
 
 
 class EsCylinder(Structure):
@@ -69,12 +76,20 @@ class EsCylinder(Structure):
 def control(rpm, p_intake, t_intake=310.0, p_exhaust=P_ATM, t_exhaust=900.0,
             charge=0.0, lam=1.0, ca50_deg=10.0, burn_deg=25.0,
             intake_phase_deg=0.0, exhaust_phase_deg=0.0, fuel_cut=0,
-            orifice=(1.0, 1.0, 1.0, 1.0), ccv=0.0, level_ref=0.0, dynamics=1.0,
-            volume=1.0):
+            orifice=(1.0,) * ORIFICE_CHANNELS, ccv=0.0, level_ref=0.0, dynamics=1.0,
+            volume=1.0, length_scale=(1.0,) * LENGTH_CHANNELS, spread=-1.0):
+    """One operating point.  ``orifice``: multipliers of the orifices on
+    channels 0.. (fewer given: the rest 1); ``length_scale``: of the pipes on
+    length channels 0..1; ``spread``: the cylinders' charge spread now
+    (< 0: the spec's)."""
+    ori = list(orifice)[:ORIFICE_CHANNELS]
+    ori += [1.0] * (ORIFICE_CHANNELS - len(ori))
+    ls = list(length_scale)[:LENGTH_CHANNELS]
+    ls += [1.0] * (LENGTH_CHANNELS - len(ls))
     return EsControl(rpm, p_intake, t_intake, p_exhaust, t_exhaust, charge, lam,
                      ca50_deg, burn_deg, intake_phase_deg, exhaust_phase_deg,
-                     (c_double * 4)(*orifice), ccv, level_ref, dynamics, volume,
-                     fuel_cut)
+                     (c_double * ORIFICE_CHANNELS)(*ori), (c_double * LENGTH_CHANNELS)(*ls),
+                     spread, ccv, level_ref, dynamics, volume, fuel_cut)
 
 
 def library_path():
@@ -124,7 +139,8 @@ def lib():
     L.es_set_port_impedance.argtypes = [c_void_p, c_double, c_double]
     L.es_attach_exhaust.restype = c_int
     L.es_attach_exhaust.argtypes = [c_void_p, POINTER(EsPipe), c_int,
-                                    POINTER(EsNode), c_int, c_double, c_double]
+                                    POINTER(EsNode), c_int, c_double, c_double,
+                                    c_double, c_int]
     L.es_attach_intake.restype = c_int
     L.es_attach_intake.argtypes = L.es_attach_exhaust.argtypes
     L.es_listen.argtypes = [c_void_p, c_int, c_int] + [POINTER(c_double)] * 4
@@ -147,11 +163,27 @@ class Core:
         firing = _doubles(spec.firing_deg)
         ex = _doubles(spec.exhaust.area)
         inl = _doubles(spec.intake.area)
+        n = len(spec.firing_deg)
+
+        def per(values, what):
+            values = list(values or [])
+            if not values:
+                return None, None
+            if len(values) != n:
+                raise ValueError("%s: %d values for %d cylinders" % (what, len(values), n))
+            arr = _doubles(values)
+            return arr, ctypes.cast(arr, POINTER(c_double))
+
+        trim, p_trim = per(getattr(spec, "charge_trim", None), "charge_trim")
+        shift, p_shift = per(getattr(spec, "burn_shift_deg", None), "burn_shift_deg")
+        blk, p_blk = per(getattr(spec, "block_weights", None), "block_weights")
         s = EsSpec(spec.bore, spec.stroke, spec.rod, spec.compression,
-                   firing, len(spec.firing_deg),
+                   firing, n,
                    EsValve(spec.exhaust.open_deg, spec.exhaust.span_deg, ex, len(ex)),
                    EsValve(spec.intake.open_deg, spec.intake.span_deg, inl, len(inl)),
-                   spec.wall_temp, spec.heat_scale, spec.gamma_const, spec.wall_refresh_deg)
+                   spec.wall_temp, spec.heat_scale, spec.gamma_const, spec.wall_refresh_deg,
+                   float(getattr(spec, "cylinder_spread", 0.03)), p_trim, p_shift, p_blk,
+                   float(getattr(spec, "follow_flow", 0.0)))
         self._h = L.es_open(ctypes.byref(s), float(rate))
         if not self._h:
             raise ValueError("the core refused this engine spec")
@@ -215,15 +247,23 @@ class Core:
     def set_port_impedance(self, exhaust_z, intake_z=0.0):
         lib().es_set_port_impedance(self._h, float(exhaust_z), float(intake_z))
 
+    @staticmethod
+    def _network(net):
+        pipes = (EsPipe * len(net.pipes))(*[
+            EsPipe(p.length, p.area, p.heat, p.loss_db, p.a, p.b, int(getattr(p, "channel", -1)))
+            for p in net.pipes])
+        nodes = (EsNode * len(net.nodes))(*[
+            EsNode(n.kind, n.index, n.r, n.k, n.radius, n.throat, n.noise, n.distance,
+                   float(getattr(n, "height", 0.0)), float(getattr(n, "angle_deg", 90.0)))
+            for n in net.nodes])
+        rest = (float(net.t_ambient), float(net.valve_noise),
+                float(getattr(net, "ear_height", 0.0)), int(bool(getattr(net, "jet", False))))
+        return pipes, nodes, rest
+
     def attach_intake(self, net):
         """The same for the intake valves (engine_sim.core_exhaust.Network)."""
-        pipes = (EsPipe * len(net.pipes))(*[
-            EsPipe(p.length, p.area, p.heat, p.loss_db, p.a, p.b) for p in net.pipes])
-        nodes = (EsNode * len(net.nodes))(*[
-            EsNode(n.kind, n.index, n.r, n.k, n.radius, n.throat, n.noise, n.distance)
-            for n in net.nodes])
-        if not lib().es_attach_intake(self._h, pipes, len(pipes), nodes, len(nodes),
-                                      float(net.t_ambient), float(net.valve_noise)):
+        pipes, nodes, rest = self._network(net)
+        if not lib().es_attach_intake(self._h, pipes, len(pipes), nodes, len(nodes), *rest):
             raise ValueError("the core refused this intake network")
         self.intake = net
 
@@ -231,13 +271,8 @@ class Core:
         """``net``: an engine_sim.core_exhaust.Network -- the pipes the exhaust
         valves discharge into.  From then on ``p_exhaust`` of an operating
         point is the pressure at the open ends (the air outside)."""
-        pipes = (EsPipe * len(net.pipes))(*[
-            EsPipe(p.length, p.area, p.heat, p.loss_db, p.a, p.b) for p in net.pipes])
-        nodes = (EsNode * len(net.nodes))(*[
-            EsNode(n.kind, n.index, n.r, n.k, n.radius, n.throat, n.noise, n.distance)
-            for n in net.nodes])
-        if not lib().es_attach_exhaust(self._h, pipes, len(pipes), nodes, len(nodes),
-                                       float(net.t_ambient), float(net.valve_noise)):
+        pipes, nodes, rest = self._network(net)
+        if not lib().es_attach_exhaust(self._h, pipes, len(pipes), nodes, len(nodes), *rest):
             raise ValueError("the core refused this exhaust network")
         self.exhaust = net
 
