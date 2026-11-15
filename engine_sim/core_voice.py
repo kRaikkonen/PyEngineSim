@@ -54,7 +54,9 @@ def operating_point(sim, net=None, intake=None):
     charge = max(ve, 0.05) * mapf * RHO_REF * swept
     afr = float(sim.afr(min(mapf, 1.0)))
     load = float(sim._charge_rel(mapf))
-    ca50, burn_deg, ccv = burn(eng, rpm, load)
+    from . import v2cars
+    m = v2cars.module(getattr(sim, "v2_key", None))
+    ca50, burn_deg, ccv = (m.burn if (m is not None and hasattr(m, "burn")) else burn)(eng, rpm, load)
     t_ex = float(sim.exhaust_gas_temp())
 
     n = len(eng.cylinders)
@@ -121,6 +123,7 @@ class CoreVoice:
         self.rate = float(rate)
         eng = sim.engine
         self.spec = core_spec.spec_from_engine(eng)
+        sim.v2_key = key
         self.net = core_exhaust.exhaust_for(key, eng)
         self.core = corelib.Core(self.spec, self.rate)
         self.core.attach_exhaust(self.net)

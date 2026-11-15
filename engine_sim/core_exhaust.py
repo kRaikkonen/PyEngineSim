@@ -626,6 +626,10 @@ INTAKES["5"] = INTAKES["lfax"]
 
 def intake_for(key, eng):
     """The intake network of preset ``key``, or None where none is written."""
+    from . import v2cars
+    m = v2cars.module(key)
+    if m is not None and hasattr(m, "intake"):
+        return m.intake(eng)
     kw = INTAKES.get(key)
     return plenum_intake(eng, note="intake of %s (dimensions estimated)" % key, **kw) if kw else None
 
@@ -640,6 +644,10 @@ def exhaust_for(key, eng, guess=False):
     car.  ``guess=True`` falls back to `exhaust_from_engine` (experiments
     only: Leo, 2026-11-13: no guessed fleet; do the named cars from real
     data first)."""
+    from . import v2cars
+    m = v2cars.module(key)
+    if m is not None and hasattr(m, "exhaust"):
+        return m.exhaust(eng)
     f = _BY_HAND.get(key)
     if f:
         return f()
