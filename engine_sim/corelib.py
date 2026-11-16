@@ -18,10 +18,12 @@ from ctypes import POINTER, Structure, c_double, c_float, c_int, c_uint32, c_uin
 
 import numpy as np
 
-ABI_VERSION = 5
+ABI_VERSION = 7
 P_ATM = 101325.0
 ORIFICE_CHANNELS = 6
 LENGTH_CHANNELS = 2
+# the quietest level the loudness curve lifts by default (core control.rs)
+LEVEL_FLOOR = 0.0316
 
 
 class EsValve(Structure):
@@ -52,6 +54,7 @@ class EsControl(Structure):
                 ("orifice", c_double * 6), ("length_scale", c_double * 2),
                 ("spread", c_double), ("ccv", c_double),
                 ("level_ref", c_double), ("dynamics", c_double), ("volume", c_double),
+                ("level_floor", c_double),
                 ("fuel_cut", c_uint64)]
 
 
@@ -77,11 +80,13 @@ def control(rpm, p_intake, t_intake=310.0, p_exhaust=P_ATM, t_exhaust=900.0,
             charge=0.0, lam=1.0, ca50_deg=10.0, burn_deg=25.0,
             intake_phase_deg=0.0, exhaust_phase_deg=0.0, fuel_cut=0,
             orifice=(1.0,) * ORIFICE_CHANNELS, ccv=0.0, level_ref=0.0, dynamics=1.0,
-            volume=1.0, length_scale=(1.0,) * LENGTH_CHANNELS, spread=-1.0):
+            volume=1.0, length_scale=(1.0,) * LENGTH_CHANNELS, spread=-1.0,
+            level_floor=LEVEL_FLOOR):
     """One operating point.  ``orifice``: multipliers of the orifices on
     channels 0.. (fewer given: the rest 1); ``length_scale``: of the pipes on
     length channels 0..1; ``spread``: the cylinders' charge spread now
-    (< 0: the spec's)."""
+    (< 0: the spec's); ``level_floor``: the quietest level (a share of
+    ``level_ref``) the loudness curve still lifts."""
     ori = list(orifice)[:ORIFICE_CHANNELS]
     ori += [1.0] * (ORIFICE_CHANNELS - len(ori))
     ls = list(length_scale)[:LENGTH_CHANNELS]
@@ -89,7 +94,7 @@ def control(rpm, p_intake, t_intake=310.0, p_exhaust=P_ATM, t_exhaust=900.0,
     return EsControl(rpm, p_intake, t_intake, p_exhaust, t_exhaust, charge, lam,
                      ca50_deg, burn_deg, intake_phase_deg, exhaust_phase_deg,
                      (c_double * ORIFICE_CHANNELS)(*ori), (c_double * LENGTH_CHANNELS)(*ls),
-                     spread, ccv, level_ref, dynamics, volume, fuel_cut)
+                     spread, ccv, level_ref, dynamics, volume, level_floor, fuel_cut)
 
 
 def library_path():
@@ -143,6 +148,8 @@ def lib():
                                     c_double, c_int]
     L.es_attach_intake.restype = c_int
     L.es_attach_intake.argtypes = L.es_attach_exhaust.argtypes
+    L.es_place_block.restype = c_int
+    L.es_place_block.argtypes = [c_void_p, c_double, c_double, c_double]
     L.es_listen.argtypes = [c_void_p, c_int, c_int] + [POINTER(c_double)] * 4
     L.es_level.restype = c_double
     L.es_level.argtypes = [c_void_p]
@@ -276,10 +283,22 @@ class Core:
             raise ValueError("the core refused this exhaust network")
         self.exhaust = net
 
+    def place_block(self, distance, height, ear_height=0.0):
+        """Put the block (its combustion noise through the structure)
+        ``distance`` m from the listener, its radiating centre ``height`` m
+        above the road (> 0: heard once more off the road from there), the
+        listener's ear ``ear_height`` m up (<= 0: 1.2).  Without this the
+        block is heard 1.5 m away in the engine's fixed ground echo."""
+        if not lib().es_place_block(self._h, float(distance), float(height), float(ear_height)):
+            raise ValueError("the core refused this block placement (%r m, %r m up)"
+                             % (distance, height))
+        self.block = (float(distance), float(height), float(ear_height))
+
     def listen(self, n, pipe=0):
         """Advance n samples; the flow through the exhaust valves and out of
-        the open ends (kg/s), the sound pressure 1 m from the open ends (Pa)
-        and the pressure at the upstream end of pipe ``pipe`` (Pa, gauge)."""
+        the open ends (kg/s), the sound pressure where the listener is (Pa,
+        every source at its distance) and the pressure at the upstream end
+        of pipe ``pipe`` (Pa, gauge)."""
         keys = ("q_exhaust", "q_tail", "p_far", "p_pipe")
         out = {k: np.zeros(n) for k in keys}
         lib().es_listen(self._h, int(n), int(pipe),
@@ -288,7 +307,8 @@ class Core:
 
     @property
     def level(self):
-        """Pa rms at 1 m, as the loudness curve reads it now."""
+        """Pa rms at the listener (ear-weighted), as the loudness curve reads
+        it now."""
         return lib().es_level(self._h)
 
     def samples_per_cycle(self, rpm):

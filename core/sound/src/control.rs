@@ -24,7 +24,10 @@ pub struct Control {
     pub t_intake: f64,
     /// pressure the exhaust port discharges into (before a turbine: its inlet), Pa
     pub p_exhaust: f64,
-    /// temperature of the gas standing in the exhaust port, K
+    /// temperature of the gas standing in the exhaust port, K (with an
+    /// exhaust network: what its pipes' gas settles to; what flows back
+    /// through an exhaust valve is then its pipe's gas, as warm as the
+    /// network has it on the way there)
     pub t_exhaust: f64,
     /// air trapped per cylinder per cycle, kg -- from the baked breathing
     /// tables, so the sound carries the same charge the torque does.
@@ -61,6 +64,12 @@ pub struct Control {
     pub dynamics: f64,
     /// the listener's volume knob, linear
     pub volume: f64,
+    /// the quietest level, as a share of `level_ref`, the loudness curve
+    /// still lifts: below it a sound is lifted no further (silence is not
+    /// amplified into noise).  0.0316 (-30 dB) by default; a host that plays
+    /// a small dynamic range (a low `dynamics`) sets it lower, or its idle
+    /// stays where the floor leaves it
+    pub level_floor: f64,
     /// bit k set: cylinder k gets no fuel (overrun, limiter, deactivation)
     pub fuel_cut: u64,
 }
@@ -86,10 +95,15 @@ impl Default for Control {
             level_ref: 0.0,
             dynamics: 1.0,
             volume: 1.0,
+            level_floor: LEVEL_FLOOR,
             fuel_cut: 0,
         }
     }
 }
+
+/// The quietest level the loudness curve lifts by default (`Control::
+/// level_floor`): -30 dB of the reference.
+pub const LEVEL_FLOOR: f64 = 0.0316;
 
 impl Control {
     /// The record made safe to run on, or None if it holds a non-finite
@@ -112,6 +126,7 @@ impl Control {
             self.level_ref,
             self.dynamics,
             self.volume,
+            self.level_floor,
         ];
         if all.iter().chain(self.orifice.iter()).chain(self.length_scale.iter()).any(|v| !v.is_finite()) {
             return None;
@@ -143,6 +158,7 @@ impl Control {
             level_ref: self.level_ref.max(0.0),
             dynamics: self.dynamics.clamp(0.0, 1.0),
             volume: self.volume.clamp(0.0, 8.0),
+            level_floor: self.level_floor.clamp(1.0e-4, 1.0),
             fuel_cut: self.fuel_cut,
         })
     }

@@ -7,6 +7,10 @@
 The drive: start, idle, light throttle (the everyday range), a full-throttle
 pull through the gears, a lift.  Writes v2_<key>.wav and classic_<key>.wav
 into --out (default: the current directory) and prints what was played.
+Both voices listen from the chase camera (6 m behind the car); a
+single-seater can be heard from its onboard camera (--listener onboard).
+The printed level is v2's, ear-weighted as the core meters it, at the
+listener.
 """
 from __future__ import annotations
 
@@ -40,16 +44,22 @@ def drive(t, seconds):
     return False, 0.0                           # lift
 
 
-def render(key, seconds, voice, dynamics):
+def render(key, seconds, voice, dynamics, listener="chase"):
     eng = presets.ALL[key]()
     sim = Simulator(eng)
     sim.ignition_on = True
     sim.drivetrain.auto = True
     synth = Synthesizer(sim)
     rate = synth.sample_rate
+    if listener == "onboard":
+        if not getattr(eng, "open_cockpit", False):
+            raise SystemExit("--listener onboard: %s is not a single-seater" % key)
+        synth.pov = "cockpit"          # the classic's onboard camera
+        synth._pov_cache = None
     if voice == "v2":
-        synth.v2 = core_voice.CoreVoice(sim, key, rate)
-        synth.v2.dynamics = dynamics
+        synth.v2 = core_voice.CoreVoice(sim, key, rate, listener=listener)
+        if dynamics is not None:
+            synth.v2.dynamics = dynamics
         synth.v2_on = True
     dt = BLOCK / rate
     chunks, log = [], []
@@ -83,13 +93,15 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("key", nargs="?", default="a3")
     ap.add_argument("--seconds", type=float, default=22.0)
-    ap.add_argument("--dynamics", type=float, default=0.5)
+    ap.add_argument("--dynamics", type=float, default=None,
+                    help="v2's playback dynamics (default: CoreVoice's, matched to the classic)")
     ap.add_argument("--out", default=".")
     ap.add_argument("--no-classic", action="store_true")
+    ap.add_argument("--listener", default="chase", choices=("chase", "onboard"))
     a = ap.parse_args()
     os.makedirs(a.out, exist_ok=True)
     for voice in (["v2"] if a.no_classic else ["v2", "classic"]):
-        x, rate, log, load = render(a.key, a.seconds, voice, a.dynamics)
+        x, rate, log, load = render(a.key, a.seconds, voice, a.dynamics, a.listener)
         path = os.path.join(a.out, "%s_%s.wav" % (voice, a.key))
         save(path, x, rate)
         rms = math.sqrt(float(np.mean(x * x)))
@@ -98,8 +110,8 @@ def main():
         if voice == "v2":
             for t, rpm, thr, mapf, gear, lvl in log[::2]:
                 spl = 20.0 * math.log10(max(lvl, 1e-9) / 2.0e-5)
-                print("   %5.1f s  %5.0f rpm  throttle %.2f  MAP %.2f bar  gear %-2s  %5.1f dB SPL at 1 m"
-                      % (t, rpm, thr, mapf, gear, spl))
+                print("   %5.1f s  %5.0f rpm  throttle %.2f  MAP %.2f bar  gear %-2s  %5.1f dB SPL "
+                      "at the %s listener" % (t, rpm, thr, mapf, gear, spl, a.listener))
 
 
 if __name__ == "__main__":

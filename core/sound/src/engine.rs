@@ -10,9 +10,9 @@ use std::sync::Arc;
 
 use crate::control::{Control, Inbox};
 use crate::cylinder::{burn_window, Cylinder, Port, StepEnv};
-use crate::gas::{GasModel, P_ATM};
+use crate::gas::{GasModel, P_ATM, R_GAS};
 use crate::math;
-use crate::network::{Network, NetworkSpec, LENGTH_CHANNELS};
+use crate::network::{Network, NetworkSpec, DEFAULT_EAR_HEIGHT, GROUND_REFLECTION, LENGTH_CHANNELS};
 use crate::spec::{EngineSpec, Geom, SpecError, ValveCurve};
 
 /// The operating point is read, and its ramps re-aimed, every so many
@@ -27,9 +27,6 @@ pub const FULL_SCALE_PA: f64 = 200.0;
 /// The level the reference sound pressure plays at, rms of full scale.
 pub const REFERENCE_LEVEL: f64 = 0.2;
 
-/// The loudness curve never lifts a sound more than this far below the
-/// reference (silence is not amplified into noise): -30 dB.
-const LEVEL_FLOOR: f64 = 0.0316;
 
 /// The operating point is approached, not jumped to: whoever publishes it
 /// does so in steps (a simulator at 60 Hz, a car link slower still), and a
@@ -63,9 +60,10 @@ const RUMBLE_HZ: f64 = 18.0;
 /// The ground.  Sources a third of a metre up, an ear at 1.2 m, a metre or
 /// two away: the sound also arrives off the road, 1.3 ms later and a little
 /// weaker (asphalt returns nearly all of it; the longer path and the angle
-/// take the rest).  Without it the engine plays in a void.  (For the block,
-/// and for a network whose open ends do not give their heights: one that
-/// does hears each end off the ground from where it really is.)
+/// take the rest).  Without it the engine plays in a void.  (Only for a
+/// network whose open ends do not give their heights, and for a block that
+/// was not placed: those that are hear each source off the ground from
+/// where it really is.)
 const GROUND_DELAY: f64 = 0.0013;
 const GROUND_GAIN: f64 = 0.6;
 const GROUND_MAX: usize = 256;
@@ -75,20 +73,37 @@ const GROUND_MAX: usize = 256;
 /// of roughly 0.5-3 kHz and attenuate cylinder pressure by some 95 dB on
 /// the way to a microphone at 1 m (the range of the classical structure
 /// attenuation curves; a stiff racing block and a road car differ by
-/// several dB either way -- one figure here, an estimate).  The listener is
-/// taken 1.5 m from the block.
+/// several dB either way -- one figure here, an estimate).
 const BLOCK_LOW_HZ: f64 = 500.0;
 const BLOCK_HIGH_HZ: f64 = 3000.0;
 /// (A bare engine on a test bed is that loud -- louder than its exhaust.  In
 /// a car the bay, the undertray and the body stand between it and someone
-/// behind the car: a further 20 dB, again an estimate.)
-const BLOCK_GAIN: f64 = 1.8e-6 / 1.5;
+/// behind the car: a further 20 dB, again an estimate.)  Pa at 1 m per Pa
+/// of the cylinders' pressure in the band; beyond 1 m it falls as 1 / r
+/// (`Engine::place_block`).
+pub const BLOCK_AT_1M: f64 = 1.8e-6;
+/// A block that was not placed is heard from this far, m, inside the
+/// engine's one fixed ground echo.
+pub const BLOCK_UNPLACED_DISTANCE: f64 = 1.5;
+const BLOCK_GAIN: f64 = BLOCK_AT_1M / BLOCK_UNPLACED_DISTANCE;
+/// The air the block's sound crosses when no network says what it is, K.
+const BLOCK_AIR_K: f64 = 293.0;
+/// The coldest air a network may name (`NetworkSpec::validate`), K: the
+/// block's delay line has room for its sound at the slowest speed it may
+/// be timed with.
+const COLDEST_AIR_K: f64 = 200.0;
 /// How far the paths from the cylinders to the block's radiating surfaces
 /// differ when the engine does not say (`EngineSpec::block_weights`):
 /// standard deviation, dB.  An ENGINEERING ESTIMATE (transfer-path
 /// measurements of engines differ by a few dB from one cylinder to the
 /// next; plausible 1-4 dB).
 const BLOCK_SPREAD_DB: f64 = 2.0;
+
+/// The running mean a cylinder's slugs are measured against: this share of
+/// the way to each new slug (some four cycles).  The slow part of the
+/// exhaust temperature is the operating point's (the network's gas); what
+/// the entropy waves add is the cycle-to-cycle part.
+const SLUG_MEAN: f64 = 0.25;
 
 /// What the engine's valves pass in one sample, all cylinders together.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -99,8 +114,55 @@ pub struct Sample {
     pub q_intake: f64,
     /// out of the open ends of the exhaust, kg/s (no network: `q_exhaust`)
     pub q_tail: f64,
-    /// what that radiates: sound pressure 1 m from the open ends, Pa
+    /// what all of it radiates: the sound pressure where the listener is
+    /// (each open end at its distance; without one given, 1 m), Pa
     pub p_far: f64,
+    /// the block's share of that, Pa, before the rumble filter: placed, at
+    /// its distance and time with its own image in the road; not placed,
+    /// 1.5 m away without the fixed echo it shares with the networks
+    pub p_block: f64,
+}
+
+/// Where the block is, as the listener has it (`Engine::place_block`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BlockSpec {
+    /// from the listener to the block's radiating centre, m (0 < d <= 30)
+    pub distance: f64,
+    /// that centre's height above the ground, m (> 0: it is heard once
+    /// more off the road from there; <= 0: no image)
+    pub height: f64,
+    /// the listener's ear above the ground, m (<= 0: 1.2)
+    pub ear_height: f64,
+}
+
+impl BlockSpec {
+    pub fn validate(&self) -> Result<(), SpecError> {
+        if !(self.distance.is_finite() && self.distance > 0.0 && self.distance <= 30.0) {
+            return Err(SpecError(format!("block distance {} is not in (0, 30] m", self.distance)));
+        }
+        if !(self.height.is_finite() && self.height <= 10.0) {
+            return Err(SpecError(format!("block height {}", self.height)));
+        }
+        if !(self.ear_height.is_finite() && self.ear_height <= 10.0) {
+            return Err(SpecError(format!("ear height {}", self.ear_height)));
+        }
+        Ok(())
+    }
+}
+
+/// A placed block as the render path uses it.
+#[derive(Clone, Copy, Debug)]
+struct BlockPlace {
+    spec: BlockSpec,
+    /// the image's path, m (= distance without an image)
+    r_g: f64,
+    /// BLOCK_AT_1M / distance, and the image's gain (0: no image)
+    near: f64,
+    near_g: f64,
+    /// samples it is heard after the nearest source of the engine, and the
+    /// image after the direct sound
+    late: usize,
+    lag_g: usize,
 }
 
 pub struct Engine {
@@ -159,6 +221,12 @@ pub struct Engine {
     block_hp: [f64; 2],
     block_lp: [f64; 2],
     block_k: (f64, f64),
+    /// the block where the listener has it (None: 1.5 m, in the fixed
+    /// echo), and its sound by the sample it arrives in (a ring)
+    block_place: Option<BlockPlace>,
+    block_ring: Vec<f64>,
+    block_mask: usize,
+    block_at: usize,
     ground: [f64; GROUND_MAX],
     ground_at: usize,
     ground_lag: usize,
@@ -171,6 +239,10 @@ pub struct Engine {
     /// the cylinders' charge spread now, and the mean of what they drew
     spread_now: f64,
     drawn_mean: f64,
+    /// the entropy waves (`Network::set_slug`): each cylinder's slugs seen,
+    /// and the running mean of their temperature, K (0: none yet)
+    slug_seen: Vec<u64>,
+    slug_ref: Vec<f64>,
 
     // the output stage
     level_ms: f64,
@@ -266,6 +338,10 @@ impl Engine {
                 1.0 - math::exp(-2.0 * core::f64::consts::PI * BLOCK_LOW_HZ / sample_rate),
                 1.0 - math::exp(-2.0 * core::f64::consts::PI * BLOCK_HIGH_HZ / sample_rate),
             ),
+            block_place: None,
+            block_ring: Vec::new(),
+            block_mask: 0,
+            block_at: 0,
             ground: [0.0; GROUND_MAX],
             ground_at: 0,
             ground_lag: ((GROUND_DELAY * sample_rate).round() as usize).clamp(1, GROUND_MAX - 1),
@@ -275,6 +351,8 @@ impl Engine {
             length_scale: target.length_scale,
             spread_now: spec.cylinder_spread,
             drawn_mean: 0.0,
+            slug_seen: vec![0; spec.firing_deg.len()],
+            slug_ref: vec![0.0; spec.firing_deg.len()],
             level_ms: 0.0,
             raw_ms: 0.0,
             peak: 0.0,
@@ -316,18 +394,89 @@ impl Engine {
         Ok(())
     }
 
-    /// One time base for every source: each network's open ends are timed
-    /// from the nearest of them all, so the intake mouth and the tailpipes
-    /// are heard with their true difference of path.
+    /// Put the block where it is: `distance` m from the listener, its
+    /// radiating centre `height` m above the road.  From then on its sound
+    /// falls as 1 / distance (`BLOCK_AT_1M` at 1 m, the body's shielding
+    /// included), arrives (distance - nearest source) / c after the nearest
+    /// source of the engine -- the one time base the networks' open ends
+    /// keep -- and once more off the road from its own height, as the open
+    /// ends are heard (`GROUND_REFLECTION` over the image's path).  It
+    /// leaves the engine's fixed echo.  Without this the block is heard
+    /// 1.5 m away inside that echo.  Allocates: not for the audio thread.
+    pub fn place_block(&mut self, spec: &BlockSpec) -> Result<(), SpecError> {
+        spec.validate()?;
+        let d = spec.distance;
+        let ear = if spec.ear_height > 0.0 { spec.ear_height } else { DEFAULT_EAR_HEIGHT };
+        let (near_g, r_g) = if spec.height > 0.0 {
+            // the image in the road: the same horizontal distance, the
+            // heights added instead of subtracted
+            let h = spec.height;
+            let dh2 = (d * d - (ear - h) * (ear - h)).max(0.0);
+            let r_g = (dh2 + (ear + h) * (ear + h)).sqrt().max(d);
+            (GROUND_REFLECTION * BLOCK_AT_1M / r_g, r_g)
+        } else {
+            (0.0, d)
+        };
+        // room for its sound at the slowest it may be timed with, even were
+        // the nearest source on the listener's ear
+        let gas = GasModel { gamma_const: 0.0 };
+        let c_slow = (gas.gamma(COLDEST_AIR_K) * R_GAS * COLDEST_AIR_K).sqrt();
+        let n = ((r_g / c_slow * self.rate).ceil() as usize + 8).next_power_of_two();
+        self.block_ring = vec![0.0; n];
+        self.block_mask = n - 1;
+        self.block_at = 0;
+        self.block_place = Some(BlockPlace { spec: *spec, r_g, near: BLOCK_AT_1M / d, near_g, late: 0, lag_g: 0 });
+        self.rebase();
+        Ok(())
+    }
+
+    /// Where the block was placed (None: not placed).
+    pub fn block_place(&self) -> Option<BlockSpec> {
+        self.block_place.map(|b| b.spec)
+    }
+
+    /// Samples the block is heard after the nearest source, and its image
+    /// after it (placed only).
+    pub fn block_lags(&self) -> Option<(usize, usize)> {
+        self.block_place.map(|b| (b.late, b.lag_g))
+    }
+
+    /// The speed of sound in the air outside, m/s: the exhaust network's
+    /// (else the intake's, else air at 293 K).
+    fn c_air(&self) -> f64 {
+        match self.exhaust_net.as_ref().or(self.intake_net.as_ref()) {
+            Some(n) => n.c_air(),
+            None => {
+                let gas = GasModel { gamma_const: 0.0 };
+                (gas.gamma(BLOCK_AIR_K) * R_GAS * BLOCK_AIR_K).sqrt()
+            }
+        }
+    }
+
+    /// One time base for every source: each network's open ends, and the
+    /// block, are timed from the nearest of them all, so the intake mouth,
+    /// the tailpipes and the block are heard with their true difference of
+    /// path.
     fn rebase(&mut self) {
-        let nearest = self
+        let mut nearest = self
             .exhaust_net
             .iter()
             .chain(self.intake_net.iter())
             .map(|n| n.nearest())
             .fold(f64::INFINITY, f64::min);
+        if let Some(b) = &self.block_place {
+            nearest = nearest.min(b.spec.distance);
+        }
         for net in self.exhaust_net.iter_mut().chain(self.intake_net.iter_mut()) {
             net.rebase(nearest);
+        }
+        let k = self.rate / self.c_air();
+        let room = self.block_ring.len();
+        if let Some(b) = &mut self.block_place {
+            b.lag_g = if b.near_g > 0.0 { (((b.r_g - b.spec.distance) * k).round() as usize).max(1) } else { 0 };
+            let late = ((b.spec.distance - nearest).max(0.0) * k).round() as usize;
+            // (the ring was sized for this: the clamp never acts)
+            b.late = late.min(room.saturating_sub(2 + b.lag_g));
         }
     }
 
@@ -365,8 +514,12 @@ impl Engine {
         }
         self.ground = [0.0; GROUND_MAX];
         self.drawn_mean = 0.0;
+        self.slug_seen.iter_mut().for_each(|v| *v = 0);
+        self.slug_ref.iter_mut().for_each(|v| *v = 0.0);
         self.block_hp = [0.0; 2];
         self.block_lp = [0.0; 2];
+        self.block_ring.iter_mut().for_each(|v| *v = 0.0);
+        self.block_at = 0;
         self.cyl.clear();
         for k in 0..self.firing_deg.len() {
             let th = math::wrap720_near(self.crank - self.firing_deg[k]);
@@ -405,6 +558,9 @@ impl Engine {
             self.length_scale = c.length_scale;
             if let Some(net) = &mut self.exhaust_net {
                 net.set_gas(&self.gas, c.t_exhaust, &c.orifice, &c.length_scale, true);
+                // the gas jumps: every primary holds the operating point's,
+                // the slugs come back with the burns that follow
+                net.reset_slugs();
             }
             if let Some(net) = &mut self.intake_net {
                 net.set_gas(&self.gas, c.t_intake, &c.orifice, &c.length_scale, true);
@@ -497,15 +653,25 @@ impl Engine {
             }
             self.drawn_mean = if all { sum / self.cyl.len() as f64 } else { 0.0 };
         }
-        for p in &mut self.exhaust_ports {
-            p.set_temperature(&self.gas, t.t_exhaust);
-        }
         self.intake_port.set_temperature(&self.gas, t.t_intake);
         for p in &mut self.intake_ports {
             p.set_temperature(&self.gas, t.t_intake);
         }
-        if let Some(net) = &mut self.exhaust_net {
-            net.set_gas(&self.gas, t.t_exhaust, &self.orifice, &self.length_scale, false);
+        match &mut self.exhaust_net {
+            Some(net) => {
+                net.set_gas(&self.gas, t.t_exhaust, &self.orifice, &self.length_scale, false);
+                // what flows back through an exhaust valve is the gas of the
+                // pipe behind it, as warm as the network has it (it warms and
+                // cools with the pipes, not at once with the operating point)
+                for (k, p) in self.exhaust_ports.iter_mut().enumerate() {
+                    p.set_temperature(&self.gas, net.valve_gas_t(k));
+                }
+            }
+            None => {
+                for p in &mut self.exhaust_ports {
+                    p.set_temperature(&self.gas, t.t_exhaust);
+                }
+            }
         }
         if let Some(net) = &mut self.intake_net {
             net.set_gas(&self.gas, t.t_intake, &self.orifice, &self.length_scale, false);
@@ -513,7 +679,7 @@ impl Engine {
         // the loudness curve (s.6.6): played level = reference
         // x (physical level / reference)^dynamics
         let want = if t.level_ref > 0.0 {
-            let rel = (self.level_ms.sqrt() / t.level_ref).max(LEVEL_FLOOR);
+            let rel = (self.level_ms.sqrt() / t.level_ref).max(t.level_floor);
             let g = REFERENCE_LEVEL / t.level_ref * math::powf(rel, t.dynamics - 1.0);
             let raw = self.raw_ms.sqrt();
             let g = if g * raw > HEADROOM_RMS { HEADROOM_RMS / raw } else { g };
@@ -626,7 +792,10 @@ impl Engine {
             out.q_exhaust += qe;
             out.q_intake += qi;
         }
-        // what leaves the open ends is a monopole: p = (dq/dt) / (4 pi r);
+        self.follow_slugs();
+        // what leaves the open ends is a monopole: p = rho_air dQ/dt / (4 pi r),
+        // Q the volume the end puts out (each end's dq/dt x T_gas / t_ambient,
+        // `Network::scatter`; the bare valves without a network: dq/dt);
         // `dq` goes off the ground with the block, `dq_own` has its own
         // echoes in it already
         let (mut dq, mut dq_own) = (0.0, 0.0);
@@ -668,13 +837,38 @@ impl Engine {
         let h2 = h1 - self.block_hp[1];
         self.block_lp[0] += kl * (h2 - self.block_lp[0]);
         self.block_lp[1] += kl * (self.block_lp[0] - self.block_lp[1]);
-        let direct = dq * (1.0 / (4.0 * core::f64::consts::PI)) + BLOCK_GAIN * self.block_lp[1];
+        let direct;
+        let mut placed = 0.0;
+        match self.block_place {
+            None => {
+                // not placed: 1.5 m away, in the fixed echo below
+                out.p_block = BLOCK_GAIN * self.block_lp[1];
+                direct = dq * (1.0 / (4.0 * core::f64::consts::PI)) + BLOCK_GAIN * self.block_lp[1];
+            }
+            Some(b) => {
+                // where it is: 1 / distance, its own time and its own image
+                let (at, m) = (self.block_at, self.block_mask);
+                let v = self.block_lp[1];
+                self.block_ring[(at + b.late) & m] += b.near * v;
+                if b.near_g > 0.0 {
+                    self.block_ring[(at + b.late + b.lag_g) & m] += b.near_g * v;
+                }
+                placed = self.block_ring[at];
+                self.block_ring[at] = 0.0;
+                self.block_at = (at + 1) & m;
+                out.p_block = placed;
+                direct = dq * (1.0 / (4.0 * core::f64::consts::PI));
+            }
+        }
         // and all of it once more off the ground
         let at = self.ground_at;
         self.ground[at] = direct;
-        let p = direct
+        let mut p = direct
             + GROUND_GAIN * self.ground[(at + GROUND_MAX - self.ground_lag) & (GROUND_MAX - 1)]
             + dq_own * (1.0 / (4.0 * core::f64::consts::PI));
+        if self.block_place.is_some() {
+            p += placed;
+        }
         self.ground_at = (at + 1) & (GROUND_MAX - 1);
         // what is played: without the rumble
         self.rumble[0] += self.rumble_k * (p - self.rumble[0]);
@@ -692,6 +886,44 @@ impl Engine {
         out
     }
 
+    /// The entropy waves.  Each cylinder's exhaust event leaves a slug of
+    /// gas in its primary as hot as that cycle's burn left it (the
+    /// cylinder's own energy balance: the mass-mean temperature of what it
+    /// pushed out, `Cylinder::slug_t`).  The network holds every primary at
+    /// the operating point's gas temperature; the slug differs from that by
+    /// how far this cycle's slug lies from the running mean of that
+    /// cylinder's slugs (`SLUG_MEAN`), and a wave crosses the primary at the
+    /// slug's speed of sound until the next slug replaces it.  The burn
+    /// varies from cycle to cycle (`Control::ccv`), so the arrivals scatter
+    /// and the high harmonics lose their phase.  With `ccv` 0 every primary
+    /// keeps its own gas (bit for bit as before).
+    #[inline]
+    fn follow_slugs(&mut self) {
+        let ccv = self.target.ccv;
+        for (k, c) in self.cyl.iter().enumerate() {
+            if c.slugs == self.slug_seen[k] {
+                continue;
+            }
+            self.slug_seen[k] = c.slugs;
+            let t = c.slug_t;
+            let mean = if self.slug_ref[k] > 0.0 { self.slug_ref[k] } else { t };
+            self.slug_ref[k] = mean + SLUG_MEAN * (t - mean);
+            if let Some(net) = &mut self.exhaust_net {
+                if ccv > 0.0 {
+                    net.set_slug(k, t - mean);
+                } else if net.slugged() {
+                    net.set_slug(k, 0.0);
+                }
+            }
+        }
+    }
+
+    /// The temperature of the slug cylinder `k` last pushed out and the
+    /// running mean of its slugs, K (0, 0: none yet).
+    pub fn slug(&self, k: usize) -> (f64, f64) {
+        (self.cyl[k].slug_t, self.slug_ref[k])
+    }
+
     /// Run `cycles` engine cycles silently at the operating point in force,
     /// so the gas in the cylinders is that of a running engine.  Not for the
     /// audio thread.
@@ -705,15 +937,17 @@ impl Engine {
         }
     }
 
-    /// The level the loudness curve reads now: Pa rms at 1 m, weighted as
-    /// an ear weights it (`EAR_HZ`).
+    /// The level the loudness curve reads now: Pa rms where the listener
+    /// is (each source at its distance; an open end without one, 1 m),
+    /// weighted as an ear weights it (`EAR_HZ`).
     pub fn level(&self) -> f64 {
         self.level_ms.sqrt()
     }
 
-    /// Render audio: the sound pressure 1 m from the open ends of the
-    /// exhaust (with no network: from the bare exhaust valves), through the
-    /// loudness curve and a limiter that only protects, on both channels.
+    /// Render audio: the sound pressure where the listener is -- the open
+    /// ends of the exhaust (with no network: the bare exhaust valves) and
+    /// of the intake, and the block -- through the loudness curve and a
+    /// limiter that only protects, on both channels.
     pub fn render(&mut self, left: &mut [f32], right: &mut [f32]) {
         let n = left.len().min(right.len());
         for i in 0..n {

@@ -40,6 +40,14 @@
 //! sawtooth that decays as 1 / (1 + x / x_shock), its harmonics falling as
 //! 1 / n (Blackstock 1966).  Mass is kept over every cycle.
 //!
+//! An open end is heard by the volume it puts out: the air outside is
+//! pushed aside by Q = q / rho_gas, and the far field of that monopole is
+//! rho_air dQ/dt / 4 pi r (Munjal, Acoustics of Ducts and Mufflers, the
+//! radiated field of a tailpipe: the ambient density times the volume
+//! velocity at the end).  A hot tailpipe putting out the same kg/s as a cold
+//! one moves T_gas / t_ambient times the volume -- full load's hot exhaust
+//! against the overrun's cool one.
+//!
 //! Flow noise (s.6.4) is not a layer added afterwards.  Wherever the flow
 //! loses pressure -- through the valve seat, through an orifice, out of the
 //! tail -- that loss is turbulent and fluctuates by a few per cent of
@@ -614,6 +622,10 @@ struct Pipe {
     spec: PipeSpec,
     /// its gas now, K
     t: f64,
+    /// its delay at that temperature, samples, and the share of it the
+    /// slug in it now takes (`Network::set_slug`; 1: the pipe's own gas)
+    d0: f64,
+    slug: f64,
 }
 
 #[derive(Clone, Copy)]
@@ -706,8 +718,11 @@ struct Node {
     /// its pipe ends are `ends[first .. first + count]`
     first: usize,
     count: usize,
-    /// 1 / (the sum of the admittances of its ends)
+    /// 1 / (the sum of the admittances of its ends); while a control block
+    /// re-aims it, where it is going and its change per sample
     z: f64,
+    z_to: f64,
+    dz: f64,
     hiss: Hiss,
     /// an open end reflects less while gas streams out of it: (1 - M) / (1 + M)
     /// of the sound -- not of the steady part, `steady`, which stays whole
@@ -720,6 +735,13 @@ struct Node {
     /// pole at c / (2 pi a) of the air outside, and its state.
     rad_k: f64,
     rad: f64,
+    /// what the air outside is pushed by: the VOLUME the end puts out per
+    /// kg of its gas, against a kg of the air outside -- rho_air / rho_gas,
+    /// the gas in its pipe over the air outside at one pressure
+    /// (`Network::scatter`; 1 for a cold pipe); re-aimed like `z`
+    vol: f64,
+    vol_to: f64,
+    dvol: f64,
     /// an open end as the listener has it: 1 / distance, and the samples
     /// its sound takes to arrive after the nearest source's (of this
     /// network or, after `rebase`, of every network the engine has)
@@ -766,6 +788,16 @@ pub struct Network {
     /// by end: the wave arriving there this sample, and its admittance A / c
     arriving: Vec<f64>,
     y: Vec<f64>,
+    /// a change of temperature reaches the admittances (and each node's
+    /// `z` and `vol`) a little every sample over the control block after
+    /// it, not at once: stepped once a block, the steady flow a pipe
+    /// carries, y (a - b), would jump with every step -- an impulse at the
+    /// open ends each block, a comb of lines at the block rate (1500 Hz at
+    /// 48 kHz) while the pipes warm or cool.  Where they are going, their
+    /// change per sample, and how many samples of it are left.
+    y_to: Vec<f64>,
+    dy: Vec<f64>,
+    y_left: u32,
     /// by cylinder: its valve node
     valve_node: Vec<usize>,
     port: Vec<PortView>,
@@ -780,7 +812,9 @@ pub struct Network {
     steepening: bool,
     /// mass flow out of all open ends this sample, kg/s, and what the
     /// listener gets of its rate of change: the sum over the open ends of
-    /// (dq/dt) / distance, each as late as it is farther, kg/s^2/m
+    /// (dq/dt) x (T_gas / t_ambient) / distance -- the rate of change of the
+    /// volume each puts out, as air's mass -- each as late as it is
+    /// farther, kg/s^2/m
     pub q_out: f64,
     pub dq_out: f64,
     /// that sum, by the sample it arrives in
@@ -795,6 +829,16 @@ pub struct Network {
     c_air: f64,
     /// what `Control::length_scale` the channelled pipes stand at
     length_scale: [f64; LENGTH_CHANNELS],
+    /// each cylinder's own pipe -- from its valve node through plain joins
+    /// (a node of two pipe ends) to the first junction it shares -- as
+    /// pipe indices: `primary[at .. at + count]` with (at, count) =
+    /// `primary_at[cylinder]`
+    primary: Vec<u32>,
+    primary_at: Vec<(u32, u32)>,
+    /// does some primary hold a slug other than its own gas
+    slugged: bool,
+    /// the gas model the pipes were last set with
+    gas: GasModel,
 }
 
 /// The speed of sound, m/s.
@@ -865,6 +909,8 @@ impl Network {
                 first,
                 count: ends.len() - first,
                 z: 0.0,
+                z_to: 0.0,
+                dz: 0.0,
                 hiss,
                 mach_per_q: 0.0,
                 steady: 0.0,
@@ -878,6 +924,9 @@ impl Network {
                     _ => 1.0,
                 },
                 rad: 0.0,
+                vol: 1.0,
+                vol_to: 1.0,
+                dvol: 0.0,
                 near: match *n {
                     NodeSpec::Open { distance, .. } if distance > 0.0 => 1.0 / distance.max(0.05),
                     _ => 1.0,
@@ -925,15 +974,45 @@ impl Network {
                 }
             }
         }
+        // each cylinder's own pipe: from its valve node along plain joins
+        let mut primary = Vec::new();
+        let mut primary_at = Vec::with_capacity(cylinders);
+        for &vn in &valve_node {
+            let at = primary.len() as u32;
+            let mut node = vn;
+            let mut from: Option<usize> = None;
+            loop {
+                // the pipes at this node other than the one we came along
+                let next: Vec<usize> = (0..spec.pipes.len())
+                    .filter(|&j| Some(j) != from && (spec.pipes[j].a as usize == node || spec.pipes[j].b as usize == node))
+                    .collect();
+                let plain = node == vn || (matches!(spec.nodes[node], NodeSpec::Junction) && next.len() == 1);
+                if !plain || next.len() != 1 || primary.len() as u32 - at >= 8 {
+                    break;
+                }
+                let j = next[0];
+                primary.push(j as u32);
+                from = Some(j);
+                node = if spec.pipes[j].a as usize == node { spec.pipes[j].b as usize } else { spec.pipes[j].a as usize };
+            }
+            primary_at.push((at, primary.len() as u32 - at));
+        }
         let mut net = Network {
             rate,
             t_ambient: spec.t_ambient,
-            pipes: spec.pipes.iter().map(|p| Pipe { spec: *p, t: 0.0 }).collect(),
+            pipes: spec.pipes.iter().map(|p| Pipe { spec: *p, t: 0.0, d0: 0.0, slug: 1.0 }).collect(),
+            primary,
+            primary_at,
+            slugged: false,
+            gas,
             lines,
             nodes,
             ends,
             arriving: vec![0.0; 2 * spec.pipes.len()],
             y: vec![0.0; 2 * spec.pipes.len()],
+            y_to: vec![0.0; 2 * spec.pipes.len()],
+            dy: vec![0.0; 2 * spec.pipes.len()],
+            y_left: 0,
             valve_node,
             port: vec![PortView::default(); cylinders],
             t_port: 0.0,
@@ -982,10 +1061,18 @@ impl Network {
         self.later = [0.0; LATE_MAX];
         self.q_out = 0.0;
         self.dq_out = 0.0;
+        // every primary holds its own gas again
+        self.reset_slugs();
     }
 
     pub fn pipes(&self) -> usize {
         self.pipes.len()
+    }
+
+    /// The speed of sound in the air outside, m/s (the time base its open
+    /// ends are heard on).
+    pub fn c_air(&self) -> f64 {
+        self.c_air
     }
 
     /// The distance of its nearest open end from the listener, m.
@@ -1055,6 +1142,7 @@ impl Network {
         jump: bool,
     ) {
         let over = if jump { 0 } else { RAMP };
+        self.gas = *gas;
         for n in &mut self.nodes {
             if let Kind::Orifice { r, k, channel } = n.kind {
                 let m = if channel >= 0 { orifice[channel as usize] } else { 1.0 };
@@ -1114,8 +1202,8 @@ impl Network {
             p.t = t;
             let c = c_of(gas, t);
             let y = p.spec.area / c;
-            self.y[2 * i] = y;
-            self.y[2 * i + 1] = y;
+            self.y_to[2 * i] = y;
+            self.y_to[2 * i + 1] = y;
             // the loss of one pass: the wall (visco-thermal,
             // 2.98e-5 sqrt(f) / a nepers per metre in air at 300 K, growing
             // as T^0.35) plus what the spec adds
@@ -1129,16 +1217,17 @@ impl Network {
             let kappa = (wall + p.spec.loss_db / 8.686) * length;
             let b = loss_pole(kappa, self.rate);
             let d = length / c * self.rate;
+            p.d0 = d;
             for l in &mut self.lines[2 * i..2 * i + 2] {
-                l.aim_delay(d, over);
+                l.aim_delay(d * p.slug, over);
                 l.b = b;
             }
         }
         self.t_port = if settled { t_port } else { 0.0 };
         for n in &mut self.nodes {
             let e = &self.ends[n.first..n.first + n.count];
-            let sum: f64 = e.iter().map(|&k| self.y[k as usize]).sum();
-            n.z = 1.0 / sum;
+            let sum: f64 = e.iter().map(|&k| self.y_to[k as usize]).sum();
+            n.z_to = 1.0 / sum;
             // the gas a hiss is made in: that of the first pipe at the node,
             // at the pressure outside
             let pipe = &self.pipes[(e[0] / 2) as usize];
@@ -1147,6 +1236,9 @@ impl Network {
             n.jet.area = 0.25 * core::f64::consts::PI * n.diam * n.diam;
             // Mach number of the gas in that pipe per kg/s through it
             n.mach_per_q = 1.0 / (n.hiss.rho * pipe.spec.area * c_of(gas, pipe.t));
+            // an open end moves the air outside by the volume it puts out:
+            // a kg of gas at T fills T / t_ambient the room of a kg of air
+            n.vol_to = pipe.t / self.t_ambient;
             if let Kind::Open { radius, b0, b1, a1, .. } = &mut n.kind {
                 // An unflanged end at low ka (Levine and Schwinger 1948): the
                 // air outside is a mass 0.6133 a long beside a resistance
@@ -1165,12 +1257,50 @@ impl Network {
                 *a1 = (-s * (res + 1.0) + res) / d0;
             }
         }
+        // the admittances, each node's z and vol: there at once on a jump,
+        // else a little each sample over the next `over` (`y_to`)
+        if over == 0 {
+            self.y.copy_from_slice(&self.y_to);
+            for n in &mut self.nodes {
+                n.z = n.z_to;
+                n.vol = n.vol_to;
+            }
+            self.y_left = 0;
+        } else {
+            let k = 1.0 / over as f64;
+            for ((d, to), now) in self.dy.iter_mut().zip(&self.y_to).zip(&self.y) {
+                *d = (to - now) * k;
+            }
+            for n in &mut self.nodes {
+                n.dz = (n.z_to - n.z) * k;
+                n.dvol = (n.vol_to - n.vol) * k;
+            }
+            self.y_left = over;
+        }
     }
 
     /// Start of a sample: what has arrived at every pipe end, and what each
     /// valve node shows its cylinder.
     #[inline]
     pub fn arrive(&mut self) {
+        if self.y_left > 0 {
+            self.y_left -= 1;
+            if self.y_left == 0 {
+                self.y.copy_from_slice(&self.y_to);
+                for n in &mut self.nodes {
+                    n.z = n.z_to;
+                    n.vol = n.vol_to;
+                }
+            } else {
+                for (y, d) in self.y.iter_mut().zip(&self.dy) {
+                    *y += *d;
+                }
+                for n in &mut self.nodes {
+                    n.z += n.dz;
+                    n.vol += n.dvol;
+                }
+            }
+        }
         for i in 0..self.pipes.len() {
             // line 2i left end 2i (node a): it arrives at end 2i + 1
             self.arriving[2 * i + 1] = self.lines[2 * i].read(self.k_slow);
@@ -1189,6 +1319,73 @@ impl Network {
     #[inline(always)]
     pub fn port(&self, cylinder: usize) -> PortView {
         self.port[cylinder]
+    }
+
+    /// The gas in the pipe at a cylinder's valve node now, K (the first
+    /// pipe there): what flows back through that valve.
+    pub fn valve_gas_t(&self, cylinder: usize) -> f64 {
+        let n = &self.nodes[self.valve_node[cylinder]];
+        self.pipes[(self.ends[n.first] / 2) as usize].t
+    }
+
+    /// The pipes a cylinder fills on its own (its primary, from the valve
+    /// to the first junction it shares), as pipe indices.
+    pub fn primary(&self, cylinder: usize) -> &[u32] {
+        let (at, n) = self.primary_at[cylinder];
+        &self.primary[at as usize..(at + n) as usize]
+    }
+
+    /// The entropy wave: the slug a cylinder has just pushed into its
+    /// primary is `dt` K hotter (colder: < 0) than the gas the network
+    /// holds there -- as hot as its own burn left it -- so a wave crosses
+    /// that pipe at the slug's speed of sound, c(T + dt), in L / c(T + dt):
+    /// to first order dt / 2T sooner.  (Down the pipe the slug's excess
+    /// cools as the mean does: x `heat` of the pipe.)  The delay glides
+    /// there over a control block.  Allocates nothing.
+    pub fn set_slug(&mut self, cylinder: usize, dt: f64) {
+        let (at, n) = self.primary_at[cylinder];
+        for &j in &self.primary[at as usize..(at + n) as usize] {
+            let p = &mut self.pipes[j as usize];
+            if p.t <= 0.0 || p.d0 <= 0.0 {
+                continue;
+            }
+            let t = p.t;
+            let t_slug = (t + p.spec.heat * dt).clamp(0.5 * t, 2.0 * t);
+            let f = if t_slug == t { 1.0 } else { c_of(&self.gas, t) / c_of(&self.gas, t_slug) };
+            if f != p.slug {
+                p.slug = f;
+                for l in &mut self.lines[2 * j as usize..2 * j as usize + 2] {
+                    l.aim_delay(p.d0 * f, RAMP);
+                }
+            }
+            if f != 1.0 {
+                self.slugged = true;
+            }
+        }
+    }
+
+    /// Does any primary hold a slug other than its own gas?
+    pub fn slugged(&self) -> bool {
+        self.slugged
+    }
+
+    /// Every primary back to its own gas at once (a jump to an operating
+    /// point: the slugs come back with the burns that follow it).
+    pub fn reset_slugs(&mut self) {
+        for (j, p) in self.pipes.iter_mut().enumerate() {
+            if p.slug != 1.0 {
+                p.slug = 1.0;
+                for l in &mut self.lines[2 * j..2 * j + 2] {
+                    l.aim_delay(p.d0, 0);
+                }
+            }
+        }
+        self.slugged = false;
+    }
+
+    /// Pipe `i`'s delay now and the share of it its slug takes (1: none).
+    pub fn pipe_delay(&self, i: usize) -> (f64, f64) {
+        (self.lines[2 * i].delay, self.pipes[i].slug)
     }
 
     /// End of a sample: every node sends its waves back into the pipes.
@@ -1295,7 +1492,11 @@ impl Network {
                         self.lines[e].write(back);
                         let q = (a_in - back) * self.y[e];
                         q_out += q;
-                        n.rad += n.rad_k * ((q - *q_prev) * self.rate - n.rad);
+                        // the air outside is moved by the volume the end
+                        // puts out (rho_air dQ/dt / 4 pi r, Q = q / rho_gas):
+                        // a hot tailpipe pushes it T / t_ambient times as
+                        // hard as the same kg/s of cold air would
+                        n.rad += n.rad_k * ((q - *q_prev) * self.rate * n.vol - n.rad);
                         // and the jet it makes outside: Lighthill's eighth
                         // power, quasi-steady on the flow of this moment
                         let mut src = n.rad;

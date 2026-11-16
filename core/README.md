@@ -52,21 +52,29 @@ cargo run --release --example bench
   `tools/gen_nozzle_fit.py`, accurate to 3e-9), so the innermost function has no powers in it.
 - `cylinder.rs` — one cylinder: piston work, a Wiebe burn, Hohenberg wall heat, and both valves, with the
   valve step solved implicitly so a small volume between two open valves cannot ring. No two cycles burn
-  alike (`Control::ccv`): the start, the speed and the completeness of each burn vary.
+  alike (`Control::ccv`): the start, the speed and the completeness of each burn vary. What it pushes into
+  its intake port (overlap into a vacuum) comes back first, hot and burned; each exhaust event leaves a slug
+  of gas as hot as that burn left it.
 - `network.rs` — the pipes. Travelling pressure waves in delay lines; four kinds of node (junction, valve,
   orifice, open end). A muffler is fat pipes, a catalyst a lossy pipe behind a resistance, a turbine an
   orifice whose resistance the operating point sets. Mass is conserved exactly. Flow noise is made where the
   flow loses pressure, scaled by the local speed. The open end reflects as an unflanged pipe does and
-  radiates as a monopole.
+  radiates as a monopole of the volume it puts out (a hot tailpipe moves T / t_ambient times the air of the
+  same kg/s of cold gas). Each cylinder's primary carries its last slug's temperature (the entropy waves:
+  with `Control::ccv` > 0 the waves cross it at the slug's speed of sound).
 - `engine.rs` — the crank, the cylinders, the network, and the output stage: the loudness curve
-  (`Control::dynamics`: how much of the real dynamic range is played) and a limiter that only protects.
+  (`Control::dynamics`: how much of the real dynamic range is played; `Control::level_floor`: the quietest
+  level it still lifts, ABI 7) and a limiter that only protects.
   The operating point is read every 32 samples and ramped.
 - `control.rs` — the operating point, and the lock-free mailbox it crosses threads in.
 - `math.rs` — `exp`, `ln`, `sin`/`cos` written here as plain arithmetic: the same bits on every platform.
 
 ## Not here yet
 
-Only the exhaust speaks, and the listener stands 1 m from the tailpipe. Still to come (stage S3): the
-steepening of large waves in the pipes, the intake side, the engine block and its mechanical noise, the turbo
-machine's own sound, the cabin. And the numbers that only recordings can set: the A3's pipe dimensions are
-typical of the layout, not measured, and the flow-noise amounts are starting values.
+The exhaust's open ends, the intake mouths and the block (its combustion noise, `Engine::place_block`)
+speak, each from its own distance and height with its own image in the road, on one time base. The core
+has no listener of its own: the host gives every source its distance (the desktop voice measures them
+from the classic voice's chase camera, 6 m behind the car; engine_sim/core_exhaust.py). Still to come:
+the block's mechanical noise, the turbo machine's own sound, the cabin. And the numbers that only
+recordings can set: the A3's pipe dimensions are typical of the layout, not measured, and the flow-noise
+amounts are starting values.

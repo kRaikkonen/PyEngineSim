@@ -108,6 +108,13 @@ fn steady_cycle_conserves_mass_and_energy() {
             let k = &e.cylinders()[0];
             k.m * u_of(k.t)
         };
+        // what the cylinder pushes back into its intake port is the first
+        // to come back, as hot as it left: kg and J of it still in the port
+        // (`Cylinder::step`), starting with what is there now
+        let (mut pocket_m, mut pocket_h) = {
+            let (m, t, _) = e.cylinders()[0].pocket();
+            (m, m * h_of(t.max(250.0)))
+        };
         for _ in 0..n {
             e.tick();
             let k = &e.cylinders()[0];
@@ -117,11 +124,26 @@ fn steady_cycle_conserves_mass_and_energy() {
                 h_in -= k.q_exhaust * dt * h_of(c.t_exhaust);
             }
             if k.q_intake >= 0.0 {
-                h_in += k.q_intake * dt * h_of(c.t_intake);
+                let mut dm = k.q_intake * dt;
+                if pocket_m > 0.0 {
+                    let take = dm.min(pocket_m);
+                    let h = pocket_h * take / pocket_m;
+                    h_in += h;
+                    pocket_h -= h;
+                    pocket_m -= take;
+                    dm -= take;
+                }
+                h_in += dm * h_of(c.t_intake);
             } else {
-                h_out -= k.q_intake * dt * h_of(k.t);
+                let dm = -k.q_intake * dt;
+                h_out += dm * h_of(k.t);
+                // ...and it waits in the port
+                pocket_m += dm;
+                pocket_h += dm * h_of(k.t);
             }
         }
+        // what is still in the port went out and has not come back
+        let _ = (pocket_m, pocket_h);
         let k = &e.cylinders()[0];
         let l = k.ledger;
         let du = k.m * u_of(k.t) - u0;

@@ -21,9 +21,23 @@ Two sources of topology:
 * ``exhaust_from_engine()`` -- derived from a preset's old sound parameters
   (primary length, system length, pipe radius, openness, channels...), so any
   car can be tried through the new core.  A first guess, not a fact sheet.
+
+WHERE THE LISTENER IS.  Every source -- each open end of each network, and
+the block (`block_where`) -- is told its distance from the listener, its
+height and (open ends) the angle of its axis to him; `outlet()` works them
+out from where the source sits on the car.  The listener (`Listener`) is a
+point in the car's own frame; by default the classic voice's chase camera
+(audio.py Synthesizer._pov_geo, its "chase" branch: 6.0 m behind the car,
+the camera 1.2 m up), half a metre off the centre line (`CHASE`).  A car
+may choose another (its module's ``listener(eng)``); `ONBOARD` is the
+camera on a single-seater's roll hoop (the classic's onboard view).
+
+SHUT VALVES.  One butterfly model for every valve a car switches (exhaust
+bypass, intake balance flaps): `Network.butterfly`.
 """
 from __future__ import annotations
 
+import contextlib
 import math
 from dataclasses import dataclass, field
 
@@ -48,6 +62,267 @@ TAIL_NOISE = 0.004
 TURBINE_NOISE = 0.006
 
 
+# ---------------------------------------------------------------- the listener
+
+# The classic voice's chase camera (audio.py Synthesizer._pov_geo, "chase":
+# d = 6.0 m from the tailpipe, the camera hr = 1.2 m up): the default
+# listener of the v2 voice too, so that the two are heard from one place.
+LISTENER_BEHIND = 6.0      # m behind the rear of the car
+EAR_HEIGHT = 1.2           # m above the road
+# ...and half a metre off the centre line.  The classic's chase cam has no
+# lateral place (one exhaust bus).  On the centre line itself the two halves
+# of a mirror-symmetric exhaust are exactly equally far, and every line they
+# carry in antiphase (the odd orders of a split dual system) cancels
+# completely -- an artefact of a model whose two halves are perfectly alike,
+# heard from a place no chase camera holds for long.  0.5 m keeps it off
+# that line [0-1 m: a following camera's drift]; at 6 m it leaves the two
+# outer tips of a car (0.3-1.1 m apart) only 0.03-0.09 m apart in path, so
+# such antiphase lines are still largely cancelled below 1-2 kHz, as a
+# listener behind the car hears them.
+LISTENER_OFFSET = 0.5      # m left of the centre line
+
+
+@dataclass(frozen=True)
+class Listener:
+    """Where the sound is heard from, in the car's own frame: ``x`` m left
+    of its centre line, ``y`` m ahead of the rear of the car (negative:
+    behind it), ``z`` m above the road (the ear, or the microphone)."""
+    name: str
+    x: float
+    y: float
+    z: float
+
+    def distance_to(self, x, y, z):
+        """Metres from the listener to a point of the car."""
+        return math.sqrt((self.x - x) ** 2 + (self.y - y) ** 2 + (self.z - z) ** 2)
+
+
+CHASE = Listener("chase", LISTENER_OFFSET, -LISTENER_BEHIND, EAR_HEIGHT)
+
+
+def onboard(y, z, x=0.0):
+    """A camera on a single-seater's roll hoop at (x, y, z) of the car."""
+    return Listener("onboard", x, y, z)
+
+
+# The onboard camera of a single-seater (the classic's onboard view,
+# audio.py _pov_geo "onboard": the camera on the roll hoop, the airbox inlet
+# just below and ahead of it, the engine behind the driver's back, the
+# exits behind and below).  ENGINEERING ESTIMATE for a 2000s Formula 1 car
+# 4.5 m long (a car file may give its own, ``onboard(eng)``):
+#   ONBOARD_Y 1.8 m ahead of the rear [1.7-2.3]: the roll hoop rises just
+#     behind the driver's head, in front of the fuel cell (0.5-0.6 m) and
+#     the engine with the front of the gearbox (0.8-0.9 m) -- 1.2-1.8 m
+#     ahead of the rear axle, which is about 0.5 m ahead of the rear of the
+#     car (F2004: 4545 mm long, wheelbase 3050 mm; Wikipedia "Ferrari
+#     F2004");
+#   ONBOARD_Z 0.95 m up [0.90-1.00]: the top of the car (F2004 959 mm high).
+# Chosen inside the ranges BY THE REAL RECORDING (Leo's F2004 onboard, its
+# two rpm bands, medians 15871 and 17442 rpm, scored as tools/v2_gate.py
+# scores: worst band / worst main order, dB), with the F2004 file of
+# 2026-11-16: y 1.7 12.7/25.0, 1.8 13.5/19.3, 1.9 16.4/20.8, 2.0 16.7/29.4,
+# 2.1 16.3/30.7, 2.2 17.3/29.9, 2.3 19.2/32.8 (z 0.95); at y 1.8, z 0.90
+# 15.0/20.8 and 1.00 14.5/20.2.  1.8 / 0.95 is the best on the main orders
+# and within 1 dB of the best band, and also the most like the classic: the
+# F2004 file's inlet (2.1 m ahead, 0.84 m up) comes out just ahead of and
+# below the camera, 0.32 m away (classic 0.35 m), the default single-seater
+# block (`BLOCK_LAYOUT`) 0.85 m (classic 0.8 m).  That file's exits (1.1 m
+# ahead, 0.65 m up) come out 0.79 m away against the classic's 1.4 m: no
+# camera on the roll hoop gives 1.4 m to exits that far forward.  (This
+# scores the camera, not the car: v2 stays 13-20 dB off the recording at
+# every place in the range -- its intake's order 1 leads, the real car's
+# exhaust order 2.5 does.)
+ONBOARD_Y = 1.8
+ONBOARD_Z = 0.95
+ONBOARD = onboard(ONBOARD_Y, ONBOARD_Z)
+
+# the listener the networks being built are heard from (`listening`)
+_ACTIVE = CHASE
+
+
+def active_listener():
+    """The listener `outlet()` measures from now."""
+    return _ACTIVE
+
+
+@contextlib.contextmanager
+def listening(listener):
+    """Build networks heard from ``listener``: inside the block `outlet()`
+    and `_far()` measure from it."""
+    global _ACTIVE
+    was = _ACTIVE
+    _ACTIVE = listener
+    try:
+        yield listener
+    finally:
+        _ACTIVE = was
+
+
+def listener_for(module, eng, want=None):
+    """The listener a car is heard from.  ``want``: a `Listener`, "chase",
+    "onboard", or None (the car module's ``listener(eng)`` if it has one,
+    else the chase camera).  "onboard" takes the car module's
+    ``onboard(eng)`` camera if it has one, else `ONBOARD` -- for a
+    single-seater only (a closed car's cockpit is a cabin, which v2 does not
+    model)."""
+    if isinstance(want, Listener):
+        return want
+    if want is None:
+        if module is not None and hasattr(module, "listener"):
+            return module.listener(eng)
+        return CHASE
+    if want == "chase":
+        return CHASE
+    if want == "onboard":
+        if module is not None and hasattr(module, "onboard"):
+            return module.onboard(eng)
+        if not getattr(eng, "open_cockpit", False):
+            raise ValueError("an onboard camera is for single-seaters; %s is a closed car"
+                             % getattr(eng, "name", "this"))
+        return ONBOARD
+    raise ValueError("unknown listener %r (chase, onboard)" % (want,))
+
+
+def outlet(x, height, y=0.0, axis=(0.0, -1.0, 0.0), behind=None, offset=None, ear=None):
+    """Where a source is, as the core wants it: the keyword arguments
+    ``distance``, ``height`` and ``angle_deg`` of an OPEN node, measured
+    from the listener being built for (`listening`; by default `CHASE`).
+
+    ``x``: metres left of the centre line; ``height``: above the ground;
+    ``y``: metres ahead of the rear of the car (an intake mouth further
+    forward); ``axis``: the direction the end points (x left, y forward, z
+    up; the default straight back).  ``behind`` / ``offset`` / ``ear``, if
+    given, put the listener that far behind the rear, that far left of the
+    centre line, the ear that high, in place of the active listener's own.
+    Give the network ``ear_height`` as the listener's (CoreVoice does)."""
+    L = _ACTIVE
+    lx = L.x if offset is None else offset
+    ly = L.y if behind is None else -behind
+    lz = L.z if ear is None else ear
+    dx, dy, dz = lx - x, ly - y, lz - height
+    d = math.sqrt(dx * dx + dy * dy + dz * dz)
+    ax, ay, az = axis
+    na = math.sqrt(ax * ax + ay * ay + az * az)
+    cosang = (dx * ax + dy * ay + dz * az) / (d * na)
+    angle = math.degrees(math.acos(max(-1.0, min(1.0, cosang))))
+    return dict(distance=d, height=height, angle_deg=angle)
+
+
+# An open end whose height is not given stands this high (the core's
+# DEFAULT_SOURCE_HEIGHT, network.rs)
+SOURCE_HEIGHT = 0.33
+
+
+def _far(x, height=SOURCE_HEIGHT, y=0.0):
+    """Metres from the listener being built for to an outlet ``x`` m left of
+    the centre line, ``height`` m up, ``y`` m ahead of the rear (for the
+    networks that give no heights)."""
+    return _ACTIVE.distance_to(x, y, height)
+
+
+# ---------------------------------------------------------------- valves
+
+# ONE BUTTERFLY MODEL for every valve a car switches (an exhaust bypass flap,
+# an intake balance flap): `Network.butterfly`.
+#
+#   Open: FLAP_K_OPEN dynamic heads [0.2-0.6], a butterfly at full opening
+#   (shaft and disc edge-on); its linear part is negligible.
+#
+#   Shut: gas and sound pass only through the clearance round the disc
+#   (exhaust flaps are not sealed: they keep a gap for heat growth).  For a
+#   small wave that leak is a series resistance R, and between two pipes of
+#   impedance Z = c / A a series resistance passes T = 2Z / (2Z + R).  The
+#   leak is stated by that transmission loss, SHUT_TL_DB = 30 dB [20-40]:
+#   R = 2Z (10^(TL/20) - 1).  The lower end is set by measurement: closing a
+#   butterfly raised a muffler's transmission loss by 15-20 dB
+#   (Talegaonkar, Agrewale and Vora, SAE 2016-28-0193, abstract), which a
+#   leakier disc could not do.  The same element can be derived from the
+#   gap: a laminar slit of the disc's rim l, round the circumference w, h
+#   wide, is 12 mu l / (rho w h^3) (r8_42.py); on a 65 mm bore with a 3 mm
+#   rim, 20-40 dB is a radial clearance of 0.16-0.07 mm (1.0-0.45 % of the
+#   bore's area) -- the cube law makes the gap a poor way to state it, so the
+#   loss is stated directly.  The turbulent loss of the gap stays the open
+#   valve's x SHUT (1200 heads at 0.4); with the linear leak it no longer
+#   matters to sound -- before, a shut valve with no flow through it was a
+#   square law alone, dp = k q|q|, and passed a small wave almost whole.
+#
+#   The operating point multiplies a shut valve's channel by SHUT (core_voice
+#   for CH_FLAP; a car's ``operating`` for its own channels): the node carries
+#   R / SHUT, so shut it is R and open R / 3000 (a 0.1 dB loss).
+FLAP_K_OPEN = 0.4
+SHUT = 3000.0
+SHUT_TL_DB = 30.0
+T_RATED = 1100.0            # K: the port gas at the rated point (as Network.density)
+
+
+def gas_speed(t):
+    """Speed of sound in the core's gas at ``t`` K, m/s: gamma(T) = 1.375 -
+    6.99e-5 T, R = 287 (core/sound/src/gas.rs), as the core times its pipes."""
+    g = 1.375 - 6.99e-5 * min(max(t, 250.0), 2800.0)
+    return math.sqrt(g * 287.0 * t)
+
+
+def shut_resistance(area, heat, tl_db=SHUT_TL_DB, t_ambient=293.0):
+    """The series resistance, Pa s/kg, of a shut butterfly in a bore of
+    ``area`` that passes a small wave ``tl_db`` dB down between two pipes of
+    that bore: R = 2Z (10^(TL/20) - 1), Z = c / A with c the gas's at the
+    rated point (``heat`` as the pipe's)."""
+    t = t_ambient + heat * (T_RATED - t_ambient)
+    z = gas_speed(t) / area
+    return 2.0 * z * (10.0 ** (tl_db / 20.0) - 1.0)
+
+
+def shut_loss_db(r, area, heat, t_ambient=293.0):
+    """The transmission loss, dB, of a series resistance ``r`` between two
+    pipes of ``area`` at the rated point: 20 log10(1 + r / 2Z)."""
+    t = t_ambient + heat * (T_RATED - t_ambient)
+    return 20.0 * math.log10(1.0 + r * area / (2.0 * gas_speed(t)))
+
+
+# ---------------------------------------------------------------- the block
+
+# Where the block's radiating centre sits when the car's module does not say
+# (its ``block(eng)``): by the preset's engine layout (presets._MID_ENGINE /
+# _REAR_ENGINE, engine.open_cockpit), metres ahead of the rear of the car and
+# above the road, on the centre line.  ENGINEERING ESTIMATES [ranges]; the
+# places are the classic voice's own map of a car's radiators (audio.py
+# Synthesizer._tk_sources: the body 1.3 m ahead of the exhaust for a mid
+# engine, 3.5 m front, 0.6 m rear, 0.5 m up) -- inside the ranges, and
+# chosen to resemble the classic.
+#   mid    1.3 m [1.0-1.8]  behind the cabin, ahead of a transaxle; 0.50 m up [0.40-0.60]
+#   rear   0.6 m [0.3-0.9]  over and behind the rear axle (a 911); 0.50 m up [0.40-0.60]
+#   front  L - 1.0 m [L-1.6, L-0.6]  behind the front bumper (front-mid at the
+#          far end); 0.50 m up [0.40-0.65]; L the car's length, 4.5 m when the
+#          preset does not give ``car_length_m`` (the classic's chase car)
+#   open   1.2 m [1.0-1.5]  a single-seater: behind the fuel cell, ahead of the
+#          gearbox, whose rear axle is about 0.5 m ahead of the rear of the car;
+#          0.35 m up [0.25-0.45]: the crank some 0.1-0.15 m off the road, the
+#          banks above it
+CAR_LENGTH = 4.5
+BLOCK_LAYOUT = {"mid": (1.3, 0.50), "rear": (0.6, 0.50), "open": (1.2, 0.35)}
+BLOCK_FRONT_BACK = 1.0      # front engine: m behind the front of the car
+BLOCK_FRONT_Z = 0.50
+
+
+def block_where(eng, module=None):
+    """(x, y, z) of the block's radiating centre on the car: the car
+    module's ``block(eng)`` (a dict of ``y``, ``z`` and optionally ``x``)
+    if it has one, else by layout (`BLOCK_LAYOUT`)."""
+    if module is not None and hasattr(module, "block"):
+        d = module.block(eng)
+        return (float(d.get("x", 0.0)), float(d["y"]), float(d["z"]))
+    if getattr(eng, "open_cockpit", False):
+        y, z = BLOCK_LAYOUT["open"]
+    else:
+        lay = getattr(eng, "engine_layout", "front")
+        if lay in BLOCK_LAYOUT:
+            y, z = BLOCK_LAYOUT[lay]
+        else:
+            y = float(getattr(eng, "car_length_m", 0.0) or CAR_LENGTH) - BLOCK_FRONT_BACK
+            z = BLOCK_FRONT_Z
+    return (0.0, y, z)
+
+
 @dataclass
 class Pipe:
     length: float
@@ -69,7 +344,8 @@ class Node:
     radius: float = 0.0
     throat: float = 0.0       # orifice: the passage its flow noise is made in, m^2
     noise: float = 0.0        # rms fluctuation of the turbulent loss, as a fraction
-    distance: float = 0.0     # open end: metres from the listener (0: 1 m)
+    distance: float = 0.0     # open end: metres from the listener (0: the core's
+                              #   1 m; `outlet()` measures it from the listener)
     height: float = 0.0       # open end: metres above the ground (> 0 on any end:
                               #   each end is heard off the ground from its own height)
     angle_deg: float = 90.0   # open end: its outward axis against the line to the
@@ -141,6 +417,21 @@ class Network:
         return self.make(x, ORIFICE, k=k, throat=area,
                          noise=LOSS_NOISE if noise is None else noise)
 
+    def butterfly(self, x, area, heat, k_open=FLAP_K_OPEN, channel=CH_FLAP,
+                  tl_db=SHUT_TL_DB, shut=SHUT, noise=None):
+        """Node ``x`` becomes a butterfly valve in a bore of ``area`` on
+        control ``channel`` (the module's one valve model, see SHUT_TL_DB):
+        open it costs ``k_open`` dynamic heads; shut -- the operating point
+        multiplies the channel by ``shut`` -- it is the leak round the disc,
+        a linear resistance that passes a small wave ``tl_db`` dB down
+        (`shut_resistance`), its turbulent loss ``shut`` x ``k_open`` heads.
+        Returns ``x``."""
+        self.loss(x, k_open, area, heat, noise)
+        nd = self.nodes[x]
+        nd.r = shut_resistance(area, heat, tl_db, self.t_ambient) / shut
+        nd.index = channel
+        return x
+
     def chamber(self, x, a_in, length, area, heat, loss_db=0.0, a_out=None, name=""):
         """An expansion chamber after node ``x``, entered from a pipe of area
         ``a_in`` and left into one of ``a_out``.  The sudden expansion loses
@@ -192,7 +483,10 @@ def a3_exhaust():
     # rear silencer: 10 l across the car, wool-lined
     x = n.chamber(x, a, 0.45, 0.022, 0.34, 15.0, a_out=circle(0.050), name="rear silencer")
     x = n.pipe(x, 0.45, circle(0.050), 0.30, name="tailpipe")
-    n.make(x, OPEN, radius=0.025, noise=TAIL_NOISE)
+    # where it ends is not measured either: under the bumper on the centre
+    # line, 0.30 m up (the classic's chase-cam tailpipe), turned down
+    n.make(x, OPEN, radius=0.025, noise=TAIL_NOISE, **outlet(0.0, 0.30, axis=(0.0, 0.0, -1.0)))
+    n.ear_height = EAR_HEIGHT
     return n
 
 
@@ -311,11 +605,12 @@ def exhaust_from_engine(eng):
                 x = n.chamber(x, 0.7 * a_pipe, 0.25, big, heat * 0.42, 8.0, a_out=a_pipe,
                               name="chamber 2" + tag)
         x = n.pipe(x, tail, a_pipe, heat * 0.40, name="tailpipe" + tag)
-        # two tailpipes are 0.8 m apart and the listener stands 1 m behind
-        # the left one: 1 m and 1.28 m.  (On the centre line the two banks
-        # would cancel each other's odd orders exactly -- nowhere else.)
-        far = 1.0 if (len(collectors) == 1 or i == 0) else math.hypot(1.0, 0.8)
-        n.make(x, OPEN, radius=math.sqrt(a_pipe / math.pi), noise=TAIL_NOISE, distance=far)
+        # one tailpipe on the centre line, or two 0.8 m apart; a road car's
+        # 0.33 m up, pointing back; heard from the listener being built for
+        side = 0.0 if len(collectors) == 1 else (0.4 if i == 0 else -0.4)
+        n.make(x, OPEN, radius=math.sqrt(a_pipe / math.pi), noise=TAIL_NOISE,
+               **outlet(side, SOURCE_HEIGHT))
+    n.ear_height = EAR_HEIGHT
     return n
 
 
@@ -364,8 +659,7 @@ def murcielago_exhaust():
         box_in.append(y)
         # the bypass: a valve, then straight to the tail
         y = n.pipe(split, 0.12, a_link, 0.75, name="bypass in %d" % (bank + 1))
-        n.loss(y, 0.4, a_link, 0.7)
-        n.nodes[y].index = CH_FLAP
+        n.butterfly(y, a_link, 0.7)
         straight.append(n.pipe(y, 0.40, a_link, 0.65, name="bypass %d" % (bank + 1)))
     # the shared silencer: 30 l across the car, lined
     mid = n.node()
@@ -381,41 +675,6 @@ def murcielago_exhaust():
     x = n.pipe(tail, 0.25, a_tail, 0.45, name="tailpipe")
     n.make(x, OPEN, radius=0.05, noise=TAIL_NOISE, distance=_far(0.0))
     return n
-
-
-# The listener stands 1 m behind the car and half a metre off its centre
-# line.  ON the centre line the two banks of a symmetrical exhaust cancel
-# each other's odd orders exactly -- a place nobody listens from for long.
-LISTENER_OFFSET = 0.5
-
-
-def _far(x):
-    """Metres from the listener to an outlet ``x`` m left of the centre line."""
-    return math.hypot(1.0, x - LISTENER_OFFSET)
-
-
-LISTENER_BEHIND = 1.0
-EAR_HEIGHT = 1.2
-
-
-def outlet(x, height, y=0.0, axis=(0.0, -1.0, 0.0), behind=LISTENER_BEHIND,
-           offset=LISTENER_OFFSET, ear=EAR_HEIGHT):
-    """Where an open end is, as the core wants it: the keyword arguments
-    ``distance``, ``height`` and ``angle_deg`` of an OPEN node.
-
-    ``x``: metres left of the centre line; ``height``: above the ground;
-    ``y``: metres ahead of the rear of the car (an intake mouth further
-    forward); ``axis``: the direction the end points (x left, y forward, z
-    up; the default straight back).  The listener stands ``behind`` m
-    behind the rear, ``offset`` m left of the centre line, ear at ``ear`` m.
-    Give the network ``ear_height=ear`` as well."""
-    dx, dy, dz = offset - x, -behind - y, ear - height
-    d = math.sqrt(dx * dx + dy * dy + dz * dz)
-    ax, ay, az = axis
-    na = math.sqrt(ax * ax + ay * ay + az * az)
-    cosang = (dx * ax + dy * ay + dz * az) / (d * na)
-    angle = math.degrees(math.acos(max(-1.0, min(1.0, cosang))))
-    return dict(distance=d, height=height, angle_deg=angle)
 
 
 def _banks(eng):
@@ -443,12 +702,10 @@ def _manifold(n, cyls, length, a_pri, loss=4.0, pairs=None, a_sec=None, sec_len=
 
 
 def _flap(n, x, area, heat, name):
-    """A bypass valve after node ``x`` (control channel CH_FLAP); returns
-    the node behind it."""
+    """A bypass valve after node ``x`` (control channel CH_FLAP): a 0.10 m
+    valve body, then `Network.butterfly`; returns the node behind it."""
     y = n.pipe(x, 0.10, area, heat, name=name)
-    n.loss(y, 0.4, area, heat)
-    n.nodes[y].index = CH_FLAP
-    return y
+    return n.butterfly(y, area, heat)
 
 
 def ferrari_458_exhaust(eng=None):
@@ -589,8 +846,8 @@ def ferrari_f2004_exhaust(eng=None):
       * the two tailpipes leave through the top of the bodywork, close to
         the centre line.
     ESTIMATED: primaries 0.32 m stepping 38 -> 44 mm, collector 0.10 m,
-    tailpipe 0.30 m x 65 mm, outlets 0.5 m apart; the listener 1 m from
-    one of them.
+    tailpipe 0.30 m x 65 mm, outlets 0.5 m apart; heard from the listener
+    being built for (`_far`).
     """
     from . import presets
     eng = eng or presets.ALL["7"]()
@@ -612,11 +869,12 @@ CH_THROTTLE = 2
 
 
 def plenum_intake(eng, runner, runner_d, plenum_l, throttle_d, throttles, airbox_l,
-                  mouth_d, distance, duct=0.35, note=""):
+                  mouth_d, ahead, height=0.8, duct=0.35, note=""):
     """An intake: a runner per cylinder into one plenum, the throttle (an
     orifice on CH_THROTTLE whose resistance the operating point sets so
     that the manifold sits at the pressure the simulator says), a duct, an
-    airbox, a mouth open to the air ``distance`` m from the listener.
+    airbox, a mouth open to the air ``ahead`` m ahead of the rear of the car
+    on its centre line, ``height`` m up, side-on to the listener.
 
     The intake hardware of the five cars was not found in any source beyond
     the facts each entry of INTAKES names; the dimensions are estimates.
@@ -637,28 +895,34 @@ def plenum_intake(eng, runner, runner_d, plenum_l, throttle_d, throttles, airbox
         x = n.chamber(x, a_thr, 0.30, airbox_l * 1.0e-3 / 0.30, 0.0, 8.0,
                       a_out=circle(mouth_d), name="airbox")
         x = n.pipe(x, 0.25, circle(mouth_d), 0.0, name="snorkel")
-    n.make(x, OPEN, radius=0.5 * mouth_d, noise=TAIL_NOISE, distance=distance)
+    kw = outlet(0.0, height, y=ahead)
+    kw["angle_deg"] = 90.0
+    n.make(x, OPEN, radius=0.5 * mouth_d, noise=TAIL_NOISE, **kw)
+    n.ear_height = EAR_HEIGHT
     return n
 
 
-# What is known of each intake, and the estimates around it.
+# What is known of each intake, and the estimates around it.  (Each car's
+# own module now writes its intake; these are the first guesses, kept for
+# experiments.  ``ahead``: the mouth's place along the car -- these were
+# once distances from a listener 1 m behind it, so 1 m less.)
 INTAKES = {
     # Murcielago: three-stage variable intake (press release); side intakes
     "6": dict(runner=0.35, runner_d=0.048, plenum_l=12.0, throttle_d=0.070, throttles=2,
-              airbox_l=14.0, mouth_d=0.110, distance=2.2),
+              airbox_l=14.0, mouth_d=0.110, ahead=1.2),
     # 458: four-stage variable-resonance manifold (not modelled: one state)
     "4": dict(runner=0.30, runner_d=0.046, plenum_l=9.0, throttle_d=0.080, throttles=2,
-              airbox_l=12.0, mouth_d=0.110, distance=2.2),
+              airbox_l=12.0, mouth_d=0.110, ahead=1.2),
     # R8 4.2: fixed manifold, one 90 mm throttle (SSP 377, RS4)
     "audiv8": dict(runner=0.32, runner_d=0.042, plenum_l=8.0, throttle_d=0.090, throttles=1,
-                   airbox_l=12.0, mouth_d=0.100, distance=2.2),
+                   airbox_l=12.0, mouth_d=0.100, ahead=1.2),
     # LFA: ten throttles, a surge tank built to radiate (the radiating wall
     # itself is not modelled); front-mid engine
     "lfax": dict(runner=0.30, runner_d=0.042, plenum_l=8.0, throttle_d=0.045, throttles=10,
-                 airbox_l=12.0, mouth_d=0.100, distance=4.5),
+                 airbox_l=12.0, mouth_d=0.100, ahead=3.5),
     # F2004: trumpets in an airbox fed from above the head of the driver
     "7": dict(runner=0.10, runner_d=0.050, plenum_l=30.0, throttle_d=0.050, throttles=10,
-              airbox_l=0.0, mouth_d=0.150, distance=1.8, duct=0.45),
+              airbox_l=0.0, mouth_d=0.150, ahead=0.8, duct=0.45),
 }
 INTAKES["5"] = INTAKES["lfax"]
 

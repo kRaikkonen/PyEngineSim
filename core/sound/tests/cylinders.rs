@@ -132,11 +132,15 @@ fn everything_new_is_block_length_independent() {
     let mut inl = a3_intake(0.036);
     inl.pipes[0].channel = 0;
     let spec = EngineSpec { follow_flow: 0.7, ..a3(4) };
-    let c = Control { p_exhaust: P_ATM, ccv: 0.04, level_ref: 0.5, dynamics: 0.5, ..charged(2600.0) };
+    // (ccv > 0: the entropy waves move the primaries' delays; a low floor
+    //  and small dynamics: the loudness curve lifts quiet stretches hard)
+    let c = Control { p_exhaust: P_ATM, ccv: 0.04, level_ref: 0.5, dynamics: 0.17, level_floor: 1.0e-3, ..charged(2600.0) };
     let render = |block: usize| {
         let mut e = Engine::new(&spec, RATE).unwrap();
         e.attach_exhaust(&ex).unwrap();
         e.attach_intake(&inl).unwrap();
+        // the block placed, with its own image in the road
+        e.place_block(&es_sound::BlockSpec { distance: 3.3, height: 0.45, ear_height: 1.2 }).unwrap();
         e.force_control(&c);
         e.prime(6.0);
         let inbox = e.inbox();

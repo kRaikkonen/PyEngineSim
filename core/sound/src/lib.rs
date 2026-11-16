@@ -24,6 +24,6 @@ pub mod spec;
 
 pub use control::{Control, Inbox};
 pub use cylinder::Cylinder;
-pub use engine::{Engine, Sample, CONTROL_BLOCK};
+pub use engine::{BlockSpec, Engine, Sample, BLOCK_AT_1M, CONTROL_BLOCK};
 pub use network::{Network, NetworkSpec, NodeSpec, PipeSpec, LENGTH_CHANNELS, ORIFICE_CHANNELS};
 pub use spec::{EngineSpec, SpecError, ValveCurve};

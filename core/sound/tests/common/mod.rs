@@ -291,7 +291,8 @@ pub fn a3_intake(d0: f64) -> NetworkSpec {
 
 /// A running A3 with every option of the core on: flow noise, jet noise,
 /// heights over the ground, an intake with a runner on a length channel,
-/// the charge following the flow.
+/// the charge following the flow, the block placed (behind the open ends,
+/// with its own image in the road).
 pub fn running_a3_everything(rate: f64, c: &Control, cycles: f64) -> Engine {
     let mut ex = a3_exhaust_with(1.0);
     ex.jet = true;
@@ -307,6 +308,7 @@ pub fn running_a3_everything(rate: f64, c: &Control, cycles: f64) -> Engine {
     let mut e = Engine::new(&spec, rate).expect("spec");
     e.attach_exhaust(&ex).expect("exhaust");
     e.attach_intake(&inl).expect("intake");
+    e.place_block(&es_sound::BlockSpec { distance: 4.6, height: 0.5, ear_height: 1.2 }).expect("block");
     e.force_control(c);
     e.prime(cycles);
     e

@@ -22,7 +22,7 @@
 extern "C" {
 #endif
 
-#define ES_ABI_VERSION 5u
+#define ES_ABI_VERSION 7u
 
 typedef struct es_engine es_engine;
 
@@ -78,10 +78,12 @@ typedef struct {
     double spread;              /* the cylinders' charge spread now; < 0: the spec's */
     double ccv;                 /* cycle-to-cycle variation of the burn, about the
                                    coefficient of variation of the indicated work */
-    double level_ref;           /* Pa rms at 1 m (ear-weighted) that plays at 0.2 rms
-                                   of full scale; <= 0: a fixed 200 Pa = full scale */
+    double level_ref;           /* Pa rms at the listener (ear-weighted) that plays at
+                                   0.2 rms of full scale; <= 0: a fixed 200 Pa = full scale */
     double dynamics;            /* 1 = the real dynamic range, 0 = a constant level */
     double volume;              /* linear */
+    double level_floor;         /* the quietest level (share of level_ref) the loudness
+                                   curve still lifts; 0.0316 (-30 dB) by default */
     uint64_t fuel_cut;          /* bit k: cylinder k gets no fuel */
 } es_control_t;
 
@@ -156,10 +158,20 @@ int32_t es_attach_intake(es_engine *e, const es_pipe_t *pipes, int32_t n_pipes,
                          double t_ambient, double valve_noise,
                          double ear_height, int32_t jet);
 
+/* Put the block (its combustion noise through the structure) where the
+ * listener has it: `distance` m away (0 < d <= 30), its radiating centre
+ * `height` m above the road (> 0: heard once more off the road from there),
+ * the listener's ear `ear_height` m up (<= 0: 1.2).  Its sound falls as
+ * 1 / distance and is timed with the networks' open ends, from the nearest
+ * source of them all.  Without this the block is heard 1.5 m away in the
+ * engine's one fixed ground echo.  Returns 1, or 0 if refused. */
+int32_t es_place_block(es_engine *e, double distance, double height, double ear_height);
+
 /* Render n frames.  No allocation, no lock, no system call.
- * The sound pressure 1 m from the open ends of the exhaust (with no network:
- * from the bare exhaust valves), the intake mouth and the block, through the
- * loudness curve and a limiter that only protects. */
+ * The sound pressure where the listener is -- the open ends of the exhaust
+ * (with no network: the bare exhaust valves) and of the intake, each at its
+ * distance, and the block -- through the loudness curve and a limiter that
+ * only protects. */
 void es_render(es_engine *e, float *left, float *right, int32_t n);
 
 /* Jump to an operating point and run `cycles` engine cycles silently. */
@@ -172,13 +184,14 @@ void es_run(es_engine *e, int32_t n, int32_t cyl,
             double *q_exhaust, double *q_intake, double *p, double *t, double *m);
 
 /* The tap on the exhaust: as es_run, writing the flow through the exhaust
- * valves and out of the open ends (kg/s), the sound pressure 1 m from the
- * open ends (Pa) and the pressure at the upstream end of pipe `pipe` (Pa
- * about the outside).  Any output may be NULL. */
+ * valves and out of the open ends (kg/s), the sound pressure where the
+ * listener is (Pa, before the loudness curve) and the pressure at the
+ * upstream end of pipe `pipe` (Pa about the outside).  Any output may be
+ * NULL. */
 void es_listen(es_engine *e, int32_t n, int32_t pipe,
                double *q_exhaust, double *q_tail, double *p_far, double *p_pipe);
 
-/* The level the loudness curve reads now: Pa rms at 1 m, ear-weighted. */
+/* The level the loudness curve reads now: Pa rms at the listener, ear-weighted. */
 double es_level(const es_engine *e);
 
 int32_t es_cylinder(const es_engine *e, int32_t cyl, es_cylinder_t *out);

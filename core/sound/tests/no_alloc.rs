@@ -47,7 +47,8 @@ fn rendering_and_publishing_never_allocate() {
         orifice: [vanes, 1.0, 1.0, 1.0, 1.0, 1.0],
         ccv: 0.05,
         level_ref: 0.5,
-        dynamics: 0.5,
+        dynamics: 0.17,
+        level_floor: 1.0e-3,
         ..c
     };
     let points = [

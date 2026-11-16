@@ -37,6 +37,21 @@
 //! `z = c / A` -- the port pressure rises with the very flow it receives.
 //! That relation is solved together with the valve (the inner iteration), so
 //! the exhaust network of stage S2 plugs in without touching this file.
+//!
+//! ## What flows back
+//!
+//! Gas the cylinder pushes into its intake port (overlap into a manifold's
+//! vacuum, the end of a late intake closing) waits at the valve and is the
+//! first to come back: at the temperature it left with, as burned as it
+//! was (`pocket`).  Only after it does the port's charge air follow.  So a
+//! cylinder idling or coasting against a shut throttle draws its own hot
+//! exhaust back first, and the fresh charge it traps is what it drew net --
+//! the charge set from the tables at intake closing no longer throws away
+//! the burned gas it re-ingested.  What flows back through the exhaust
+//! valve is the gas of the pipe behind it (the engine gives that port the
+//! pipe's own temperature).  And each exhaust event leaves a slug: the
+//! mass-mean temperature of what was pushed out (`slug_t`), which the
+//! engine turns into the entropy waves of the primaries.
 
 use crate::gas::{
     orifice, GasModel, Nozzle, AFR_STOICH, COMBUSTION_EFF, FUEL_LHV, LINEAR_BELOW, R_GAS,
@@ -195,11 +210,28 @@ pub struct Cylinder {
     /// fresh gas it trapped of late (the last few cycles, kg; 0: none yet)
     pub drawn: f64,
 
+    // what it pushed out, and what of that comes back
+    /// gas it has pushed back into its intake port and not yet drawn in
+    /// again: kg, kg K (mass x temperature) and kg of it burned.  It stands
+    /// at the valve, so it is the first to come back.
+    pocket_m: f64,
+    pocket_mt: f64,
+    pocket_b: f64,
+    /// the exhaust event under way: kg pushed out, and kg K
+    out_m: f64,
+    out_mt: f64,
+    /// the slug of its last exhaust event: the mass-mean temperature of
+    /// the gas it pushed out, K (0: no event yet), and how many events
+    /// have ended (a count, for whoever follows the slugs)
+    pub slug_t: f64,
+    pub slugs: u64,
+
     // the walls
     h_wall: f64,
     h_since: f64,
 
     intake_area_prev: f64,
+    exhaust_area_prev: f64,
     /// how far the valves moved the pressure in the last two samples (the
     /// iteration's starting guess), and how many of them are valid
     dp_prev: [f64; 2],
@@ -381,9 +413,17 @@ impl Cylinder {
             own_z: 0.0,
             trim: 1.0,
             drawn: 0.0,
+            pocket_m: 0.0,
+            pocket_mt: 0.0,
+            pocket_b: 0.0,
+            out_m: 0.0,
+            out_mt: 0.0,
+            slug_t: 0.0,
+            slugs: 0,
             h_wall: 0.0,
             h_since: f64::INFINITY,
             intake_area_prev: intake_area,
+            exhaust_area_prev: 0.0,
             dp_prev: [0.0; 2],
             dp_valid: 0,
             ledger: Ledger::default(),
@@ -486,12 +526,23 @@ impl Cylinder {
             let inv = 1.0 / (R_GAS * t).sqrt();
             let mut cyl =
                 CylGas { gamma: gamma_c, inv_sqrt_rt: inv, built: false, noz: Nozzle::NONE };
+            // What the intake port gives back first is what this cylinder
+            // pushed into it (overlap, a late intake closing): its own gas,
+            // standing at the valve, at its own temperature -- not the
+            // charge air the port holds behind it.
+            let pocket_port;
+            let intake: &Port = if self.pocket_m > 0.0 && a_in > 0.0 {
+                pocket_port = Port::new(gas, e.intake.p_in, self.pocket_mt / self.pocket_m, e.intake.z);
+                &pocket_port
+            } else {
+                e.intake
+            };
             let ex = Valve::new(a_ex, e.exhaust, cyl.inv_sqrt_rt);
-            let inl = Valve::new(a_in, e.intake, cyl.inv_sqrt_rt);
+            let inl = Valve::new(a_in, intake, cyl.inv_sqrt_rt);
             let c = e.dt * R_GAS / v1;
             let w_cyl = gamma_c * t;
             let w_ex = e.exhaust.gamma * e.exhaust.t;
-            let w_in = e.intake.gamma * e.intake.t;
+            let w_in = intake.gamma * intake.t;
 
             let mut lo = p_star;
             let mut hi = p_star;
@@ -572,6 +623,20 @@ impl Cylinder {
             }
             let mut m = m0;
             if out > 0.0 {
+                // what leaves goes at the gas's temperature now: into the
+                // exhaust (the slug of this event), or back into the intake
+                // port (the pocket that comes back first)
+                let burned = self.m_burned / m0;
+                if q_ex > 0.0 {
+                    self.out_m += q_ex * e.dt;
+                    self.out_mt += q_ex * e.dt * t;
+                }
+                if q_in > 0.0 {
+                    let dm = q_in * e.dt;
+                    self.pocket_m += dm;
+                    self.pocket_mt += dm * t;
+                    self.pocket_b += dm * burned;
+                }
                 let m1 = m0 - out;
                 let y = (gamma_c - 1.0) * out / (m0 + m1);
                 t *= (1.0 - y) / (1.0 + y);
@@ -586,9 +651,30 @@ impl Cylinder {
                 self.m_burned += dm;
             }
             if q_in < 0.0 {
-                let dm = -q_in * e.dt;
-                t = mix(gas, m, t, dm, e.intake.t);
-                m += dm;
+                let mut dm = -q_in * e.dt;
+                if self.pocket_m > 0.0 {
+                    // its own gas first, as hot and as burned as it left
+                    let take = dm.min(self.pocket_m);
+                    let share = take / self.pocket_m;
+                    let tp = self.pocket_mt / self.pocket_m;
+                    t = mix(gas, m, t, take, tp);
+                    m += take;
+                    self.m_burned += share * self.pocket_b;
+                    if take >= self.pocket_m {
+                        self.pocket_m = 0.0;
+                        self.pocket_mt = 0.0;
+                        self.pocket_b = 0.0;
+                    } else {
+                        self.pocket_m -= take;
+                        self.pocket_mt -= share * self.pocket_mt;
+                        self.pocket_b -= share * self.pocket_b;
+                    }
+                    dm -= take;
+                }
+                if dm > 0.0 {
+                    t = mix(gas, m, t, dm, e.intake.t);
+                    m += dm;
+                }
             }
             self.m = m;
             p = m * R_GAS * t / v1;
@@ -597,6 +683,18 @@ impl Cylinder {
         } else {
             self.dp_valid = 0;
         }
+
+        // ---- the exhaust valve has just shut: the slug it pushed out is
+        // in its pipe now
+        if self.exhaust_area_prev > 0.0 && a_ex <= 0.0 {
+            if self.out_m > 0.0 {
+                self.slug_t = self.out_mt / self.out_m;
+                self.slugs += 1;
+            }
+            self.out_m = 0.0;
+            self.out_mt = 0.0;
+        }
+        self.exhaust_area_prev = a_ex;
 
         // ---- the intake valve has just shut: the charge is trapped
         if self.intake_area_prev > 0.0 && a_in <= 0.0 {
@@ -687,6 +785,13 @@ impl Cylinder {
         self.stretch = self.own_stretch * math::exp(2.5 * ccv * n1).clamp(0.6, 2.5);
         self.shift = self.own_shift + ((0.5 + 40.0 * ccv) * (0.6 * n2 + 0.4 * n1)).clamp(-15.0, 25.0);
         self.weak = (1.0 - 1.2 * ccv * n1.max(0.0)).max(0.5);
+    }
+
+    /// What it has pushed back into its intake port and not yet drawn in
+    /// again: (kg, its mass-mean temperature K (0 if none), kg of it burned).
+    pub fn pocket(&self) -> (f64, f64, f64) {
+        let t = if self.pocket_m > 0.0 { self.pocket_mt / self.pocket_m } else { 0.0 };
+        (self.pocket_m, t, self.pocket_b)
     }
 
     /// The most iterations any one sample has needed, of either solve.

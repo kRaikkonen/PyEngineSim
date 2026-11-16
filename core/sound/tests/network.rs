@@ -4,7 +4,7 @@ mod common;
 
 use common::*;
 use es_sound::gas::GasModel;
-use es_sound::{Control, Engine, Network, NetworkSpec, NodeSpec};
+use es_sound::{Control, Engine, Network, NetworkSpec, NodeSpec, CONTROL_BLOCK};
 
 const RATE: f64 = 48_000.0;
 
@@ -362,4 +362,55 @@ fn a_loud_wave_leans_forward() {
     assert!(lin[1] / lin[0] < 1.0e-3);
     assert!((non[1] / non[0] / 0.237 - 1.0).abs() < 0.08);
     assert!((non[2] / non[0] / 0.084 - 1.0).abs() < 0.15);
+}
+
+#[test]
+fn warming_pipes_make_no_block_rate_lines() {
+    // A steady flow leaves through a hot pipe while its gas warms at the
+    // network's 0.05 K per control block.  Re-aimed once a block, the pipe's
+    // admittance used to step, and the steady flow it carries, y (a - b),
+    // jumped with it: an impulse at the open end every block, a comb of
+    // lines at k x rate / 32 (Leo heard it as a chirp).  The admittances now
+    // glide over the block, and the comb must be gone.
+    let (length, d, q) = (1.2, 0.05, 0.05);
+    let mut p = Plumber::new();
+    let v = p.node(NodeSpec::Valve { cylinder: 0 });
+    let n = p.pipe(v, length, circle(d), 1.0, 0.0);
+    p.make(n, NodeSpec::Open { radius: 0.5 * d, noise: 0.0, distance: 1.0, height: 0.0, angle_deg: 90.0 });
+    let t_amb = p.spec.t_ambient;
+    let mut net = Network::new(&p.spec, 1, RATE).unwrap();
+    let gas = GasModel { gamma_const: 0.0 };
+    net.set_gas(&gas, 700.0, &[1.0; 6], &[1.0; 2], true);
+    for _ in 0..RATE as usize {
+        step(&mut net, q);
+    }
+    let blocks = 256;
+    let mut out = Vec::with_capacity(blocks * CONTROL_BLOCK);
+    for _ in 0..blocks {
+        // far above: every block warms the pipe by the full 0.05 K
+        net.set_gas(&gas, 1000.0, &[1.0; 6], &[1.0; 2], false);
+        for _ in 0..CONTROL_BLOCK {
+            step(&mut net, q);
+            out.push(net.dq_out);
+        }
+    }
+    // what a stepped admittance would give: the steady flow jumps by
+    // q dy / y each block, radiated as (dq/dt) (T / t_ambient) / 1 m, so a
+    // line of about 2 x jump x rate x T / t_ambient per block in a sum over
+    // `blocks` periods
+    let t = 700.0 + 0.05 * blocks as f64 * 0.5;
+    let jump = q * (c_of(t) / c_of(t + 0.05) - 1.0).abs();
+    let stepped = jump * RATE * (t / t_amb) * blocks as f64;
+    let fb = RATE / CONTROL_BLOCK as f64;
+    for k in 1..=4 {
+        let line = tone(&out, fb * k as f64);
+        assert!(
+            line < 0.01 * stepped,
+            "line {} at {} Hz: {:.3e} (a stepped admittance would give about {:.3e})",
+            k,
+            fb * k as f64,
+            line,
+            stepped
+        );
+    }
 }

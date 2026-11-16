@@ -11,10 +11,12 @@
 
 use std::sync::Arc;
 
-use es_sound::{Control, Engine, EngineSpec, Inbox, NetworkSpec, NodeSpec, PipeSpec, ValveCurve};
+use es_sound::{BlockSpec, Control, Engine, EngineSpec, Inbox, NetworkSpec, NodeSpec, PipeSpec, ValveCurve};
 
-/// Bumped whenever a struct below or a function's meaning changes.
-pub const ABI_VERSION: u32 = 5;
+/// Bumped whenever a struct below or a function's meaning changes (6: the
+/// block is placed, `es_place_block`; 7: `es_control_t` gained
+/// `level_floor`).
+pub const ABI_VERSION: u32 = 7;
 
 /// A valve's effective flow area against crank angle (see `ValveCurve`).
 #[repr(C)]
@@ -453,6 +455,29 @@ pub unsafe extern "C" fn es_attach_intake(
     }
 }
 
+/// Put the block -- its combustion noise through the structure -- where the
+/// listener has it: `distance` m away (0 < d <= 30), its radiating centre
+/// `height` m above the road (> 0: heard once more off the road from there),
+/// the listener's ear `ear_height` m up (<= 0: 1.2).  It is timed with the
+/// open ends of every network, from the nearest source of them all.
+/// Without this the block is heard 1.5 m away in the engine's fixed ground
+/// echo.  Returns 1, or 0 if refused (nothing changes).
+///
+/// # Safety
+/// `e` from `es_open`; no render running.
+#[no_mangle]
+pub unsafe extern "C" fn es_place_block(e: *mut EsEngine, distance: f64, height: f64, ear_height: f64) -> i32 {
+    if e.is_null() {
+        return 0;
+    }
+    let spec = BlockSpec { distance, height, ear_height };
+    // SAFETY: by contract.
+    match unsafe { (*e).engine.place_block(&spec) } {
+        Ok(()) => 1,
+        Err(_) => 0,
+    }
+}
+
 /// # Safety
 /// The arrays readable for their counts.
 #[allow(clippy::too_many_arguments)]
@@ -521,9 +546,10 @@ unsafe fn network_spec(
 
 /// The instrument tap on the exhaust: advance `n` samples exactly as
 /// `es_render` does and write the flow through the exhaust valves and out
-/// of the open ends (kg/s), the sound pressure 1 m from the open ends (Pa)
-/// and the pressure at the upstream end of pipe `pipe` (Pa about the
-/// outside).  Any output may be null.
+/// of the open ends (kg/s), the sound pressure where the listener is (Pa:
+/// every source at its distance, before the loudness curve) and the
+/// pressure at the upstream end of pipe `pipe` (Pa about the outside).  Any
+/// output may be null.
 ///
 /// # Safety
 /// `e` from `es_open`; each non-null output writable for `n` doubles.
@@ -567,7 +593,8 @@ pub unsafe extern "C" fn es_listen(
     }
 }
 
-/// The level the loudness curve reads now: Pa rms, 1 m from the open ends.
+/// The level the loudness curve reads now: Pa rms where the listener is
+/// (ear-weighted).
 ///
 /// # Safety
 /// `e` from `es_open`.
