@@ -1,0 +1,22 @@
+[package]
+name = "v2-voice"
+version.workspace = true
+edition.workspace = true
+
+[lib]
+name = "v2_voice"
+crate-type = ["cdylib", "rlib"]
+
+[[bin]]
+name = "render"
+path = "src/bin/render.rs"
+
+[[bin]]
+name = "probe"
+path = "src/bin/probe.rs"
+
+[dependencies]
+v2-base = { path = "../base" }
+v2-gas = { path = "../gas" }
+v2-metal = { path = "../metal" }
+v2-boost = { path = "../boost" }

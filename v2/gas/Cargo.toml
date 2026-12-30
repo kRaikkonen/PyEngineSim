@@ -1,0 +1,10 @@
+[package]
+name = "v2-gas"
+version.workspace = true
+edition.workspace = true
+
+[lib]
+name = "v2_gas"
+
+[dependencies]
+v2-base = { path = "../base" }

@@ -1,0 +1,354 @@
+//! Pipe and box sizes, worked out from the cfg the way an engineer would
+//! size them: from the gas that has to go through.
+//!
+//! The cfg gives one pipe radius, one primary length and one total length.
+//! Its radius is a PRIMARY's (19-28 mm on engines of 5-8 litres) on nearly
+//! every car, so the main pipe is sized from the engine's rated flow, and the
+//! total length is never less than the way from the engine to the mouth.
+
+use v2_base::{Body, Cfg, Kind, Rig};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Header {
+    /// all runners into one collector
+    Single,
+    /// runners pair up (or go in threes) into secondaries first
+    Stepped,
+    /// a cast log: runners enter one after another
+    Log,
+}
+
+/// One silencer box.
+#[derive(Clone, Copy, Debug)]
+pub enum BoxKind {
+    /// perforated tube through packing
+    Packed,
+    /// two chambers with connecting tubes
+    Chambered,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Silencer {
+    pub kind: BoxKind,
+    /// gas volume inside the shell (m^3)
+    pub volume: f64,
+}
+
+#[derive(Clone, Debug)]
+pub struct Sizes {
+    /// air at rated power (kg/s, whole engine)
+    pub rated: f64,
+    pub primary_area: f64,
+    pub primary_radius: f64,
+    /// length of each port's runner, valve to first merge (m)
+    pub primary: Vec<f64>,
+    /// collector each port really belongs to (a boxer's banks corrected)
+    pub collectors: Vec<Vec<usize>>,
+    pub header: Header,
+    /// ports that merge first, per collector (one group unless stepped)
+    pub groups: Vec<Vec<Vec<usize>>>,
+    /// secondaries' length for a stepped header
+    pub secondary: f64,
+    /// main pipe of ONE collector, and of the joined system (areas)
+    pub branch_area: f64,
+    pub main_area: f64,
+    /// collectors run into one pipe
+    pub joined: bool,
+    /// length after the headers to the mouth (m), pipes and boxes together
+    pub run: f64,
+    /// extra length of the second collector's pipe
+    pub unequal_run: f64,
+    pub cat: bool,
+    pub gpf: bool,
+    pub cat_channel_radius: f64,
+    /// boxes along the pipe, first to last, per separate system
+    pub boxes: Vec<Silencer>,
+    /// connecting tubes inside a chambered box re the main pipe's area
+    pub tube_ratio: f64,
+    pub turbo: bool,
+    pub screamer: bool,
+    // intake
+    pub runner: f64,
+    pub runner_area: f64,
+    pub plenum: f64,
+    pub throttle_area: f64,
+    pub itb: bool,
+    pub airbox: f64,
+    pub snorkel: f64,
+    pub snorkel_area: f64,
+    pub pod: bool,
+    pub ram: bool,
+}
+
+/// Exhaust gas speed a system is laid out for at rated power (m/s).  Text
+/// books and stock systems: 90-130; the middle.
+const MAIN_SPEED: f64 = 110.0;
+
+impl Sizes {
+    pub fn new(c: &Cfg, rig: &Rig) -> Sizes {
+        let pi = std::f64::consts::PI;
+        let turbo = c.is_turbo();
+        let bore = if rig.kind == Kind::Rotary { 0.086 } else { c.cylinders[0].bore };
+        let vd = rig.swept_total();
+        let boost = c.boost_bar.max(0.0);
+
+        // --- how much gas ---------------------------------------------------
+        // boosted charge is denser by most of the pressure ratio
+        let density = 1.18 * (1.0 + 0.75 * boost);
+        let mut rated = density * vd * 0.5 * c.redline_rpm / 60.0 * 0.95;
+        if c.power_limit_kw > 0.0 {
+            // ~1 kg/s of air per MW of petrol engine
+            rated = rated.min(c.power_limit_kw * 1.05e-3);
+        }
+        let n_col = rig.collectors.len().max(1) as f64;
+
+        // --- primaries ------------------------------------------------------
+        // A primary is 0.40-0.54 of the bore (area 1.0-1.2 x the exhaust
+        // valves' throat); the cfg's number is used inside that range.  A
+        // turbo manifold is made as small as the ports to keep the
+        // pulses: 0.40 of the bore is the exhaust port's own exit.
+        let r1 = c.exhaust_radius_m.clamp(0.20 * bore, if turbo { 0.20 } else { 0.27 } * bore);
+        let primary_area = pi * r1 * r1;
+        let race = c.straight_cut || c.cam_profile == "race" || c.redline_rpm >= 8500.0;
+        let equality = if c.header_equality >= 0.0 {
+            c.header_equality.min(1.0)
+        } else if race {
+            0.9
+        } else if c.header_type == "log" {
+            0.0
+        } else {
+            0.35
+        };
+        let collectors = collectors(rig);
+        let per = collectors.iter().map(|k| k.len()).max().unwrap_or(1);
+        // what a cast / integrated manifold leaves of the nominal runner
+        let short = if c.integrated_manifold {
+            0.25
+        } else if c.hot_v {
+            0.65
+        } else {
+            1.0
+        };
+        // A cast manifold on a road engine carries the turbo at arm's length
+        // from the head: runners of 0.15-0.25 m, about two bores.  Longer ones
+        // are tubular race headers (equality given), or a boxer's, whose cfg
+        // says how unequal they are.
+        let cast = turbo && !race && !c.integrated_manifold && equality < 0.5 && c.header_unequal_m == 0.0;
+        let longest = if cast { 2.2 * bore } else { f64::MAX };
+        let nominal = (c.exhaust_primary_m * short).min(longest).max(0.08);
+        let header = match c.header_type.as_str() {
+            "log" => Header::Log,
+            "4-1" => Header::Single,
+            "4-2-1" | "tri-y" => Header::Stepped,
+            // "auto": equal race headers go n-1; a road car's four (or six)
+            // cylinders pair up first.  A turbo manifold has no room for it.
+            _ if !turbo && per % 2 == 0 && per >= 4 && equality < 0.8 && !rig.stubs => Header::Stepped,
+            _ => Header::Single,
+        };
+        // stepped: partners fire as far apart as they can
+        let groups: Vec<Vec<Vec<usize>>> = collectors
+            .iter()
+            .map(|col| {
+                let mut order = col.clone();
+                order.sort_by(|p, q| rig.fire_deg[port_cyl(rig, *p)].total_cmp(&rig.fire_deg[port_cyl(rig, *q)]));
+                if header == Header::Stepped && order.len() >= 4 {
+                    (0..2).map(|g| order.iter().skip(g).step_by(2).cloned().collect()).collect()
+                } else {
+                    vec![order]
+                }
+            })
+            .collect();
+        let mut primary = vec![nominal; rig.ports];
+        if !rig.stubs {
+            for group in groups.iter().flatten() {
+                // The outlet is in the middle of a turbo manifold, at the
+                // rear of a header that leads under the car.  What the
+                // packaging does not equalise, stays as distance along the
+                // engine.
+                let x: Vec<f64> = group.iter().map(|p| rig.axial[port_cyl(rig, *p)]).collect();
+                let out = if turbo {
+                    x.iter().sum::<f64>() / x.len() as f64 + 0.12 * bore
+                } else {
+                    x.iter().cloned().fold(f64::MAX, f64::min)
+                };
+                let d: Vec<f64> = x.iter().map(|x| (x - out).abs()).collect();
+                let mean = d.iter().sum::<f64>() / d.len() as f64;
+                for (p, d) in group.iter().zip(&d) {
+                    primary[*p] = nominal + (1.0 - equality) * (d - mean);
+                }
+            }
+        }
+        // Built to a tolerance, never equal to the millimetre.
+        for (i, l) in primary.iter_mut().enumerate() {
+            let t = ((i * 7 + 3) % 5) as f64 / 2.0 - 1.0;
+            *l = (*l * (1.0 + 0.012 * t)).max(0.10);
+        }
+        if c.header_unequal_m > 0.0 && collectors.len() == 2 {
+            for p in &collectors[1] {
+                primary[*p] += c.header_unequal_m;
+            }
+        }
+        // port in the head
+        for l in primary.iter_mut() {
+            *l += if c.integrated_manifold { 0.4 } else { 0.9 } * bore;
+        }
+        // The cfg's older way to say it: a delay in crank degrees.  Read at
+        // 85 % of redline it agrees with the cars that carry both numbers
+        // (28 deg = 0.43 m against 0.45 m given).
+        let unequal_run = if c.header_unequal_m == 0.0 && collectors.len() == 2 {
+            640.0 * c.header_unequal_deg.max(0.0) / (6.0 * 0.85 * c.redline_rpm)
+        } else {
+            0.0
+        };
+
+        // --- main pipe ------------------------------------------------------
+        let hot = 850.0; // K, mid-system at full load
+        let rho = 1.1 * v2_base::P_ATM / (287.0 * hot);
+        let joined = !rig.stubs && rig.tips.iter().any(|t| t.collectors.len() > 1) && collectors.len() > 1;
+        // cfg radius well above any primary of this bore: it IS the main pipe
+        let given = if c.exhaust_radius_m > 0.31 * bore { pi * c.exhaust_radius_m * c.exhaust_radius_m } else { 0.0 };
+        let size = |flow: f64| (flow / (rho * MAIN_SPEED)).max(given).max(1.15 * primary_area);
+        let branch_area = size(rated / n_col);
+        let main_area = if joined { size(rated) } else { branch_area };
+
+        // --- lengths --------------------------------------------------------
+        let tip = rig.tips.iter().fold([0.0; 3], |a, t| {
+            let k = 1.0 / rig.tips.len() as f64;
+            [a[0] + k * t.pos[0], a[1] + k * t.pos[1], a[2] + k * t.pos[2]]
+        });
+        let e = rig.engine_pos;
+        // down from the ports and along the car: not a straight line
+        let way = (e[1] - tip[1]).abs() + 0.5 * (e[2] - tip[2]).abs();
+        let total = if matches!(rig.body, Body::Car | Body::Truck) { c.exhaust_total_m.max(1.05 * way) } else { c.exhaust_total_m };
+        let run = (total - nominal).max(0.12);
+
+        // --- silencers ------------------------------------------------------
+        // `exhaust_openness` o is how much silencer there is:
+        //     V = Vd (2.5 (1 - o) + 1 if the car is homologated: has_cat)
+        // 2.7 x displacement for the quietest small turbo in the fleet, 1.1 x
+        // for a sports car whose o says "nearly open".  (Shell volumes of real
+        // cars are 5-12 x and 2-4 x; what counts here is the gas volume that
+        // works, less tubes, baffles and wool.  Factors 2-8 and 0.5-2; chosen
+        // so that road cars at full load land at 90-115 dB at 1 m.)  o also opens the passages
+        // inside a chambered box.  Under 0.35 Vd there is no box at all, and
+        // a single-seater never has one.
+        let o = c.exhaust_openness.clamp(0.0, 1.0);
+        let vd_real = if rig.kind == Kind::Rotary { 0.75 * vd } else { vd };
+        let systems = if joined { 1.0 } else { n_col };
+        let total_box = if rig.body == Body::Formula || rig.body == Body::Aircraft {
+            0.0
+        } else {
+            vd_real * (2.5 * (1.0 - o) + if c.has_cat { 1.0 } else { 0.0 }) / systems
+        };
+        let kind = if c.muffler_type == "absorptive" { BoxKind::Packed } else { BoxKind::Chambered };
+        let mut boxes = Vec::new();
+        if total_box > 1.6 * vd_real / systems {
+            // a resonator under the floor, always straight-through, and the
+            // main silencer at the back
+            boxes.push(Silencer { kind: BoxKind::Packed, volume: 0.25 * total_box });
+            boxes.push(Silencer { kind, volume: 0.75 * total_box });
+        } else if total_box > 0.35 * vd_real / systems {
+            boxes.push(Silencer { kind, volume: total_box });
+        }
+
+        // --- intake ---------------------------------------------------------
+        let valves = crate::cams::Valvetrain::new(c, rig).inl;
+        // the port narrows a little under the valves
+        let runner_area = 0.92 * valves.port_area;
+        let itb = c.individual_throttle;
+        let cold = 1.18; // kg/m^3
+        // plate: 75 m/s mean at rated flow (a boosted one passes denser air)
+        let mut throttle_area = rated / (density * 75.0);
+        if itb {
+            throttle_area = if c.throttle_bore_mm > 0.0 {
+                pi / 4.0 * (c.throttle_bore_mm * 1e-3).powi(2)
+            } else {
+                1.05 * runner_area
+            };
+        }
+        let pod = c.intake_filter == "pod";
+        let ram = rig.body == Body::Formula || (itb && !c.has_cat);
+        let litres = vd * 1e3;
+        let airbox = 1e-3 * if ram { 3.0 * litres } else { (2.2 * litres).clamp(5.0, 25.0) };
+        // the snorkel is the tuned, narrow part of a road intake; a race box
+        // has a wide ram scoop
+        let speed = if ram || pod { 30.0 } else { 50.0 };
+        let snorkel_area = rated / (cold * speed);
+        let snorkel = if pod {
+            if c.pod_pipe_m > 0.0 { c.pod_pipe_m } else { 0.25 }
+        } else if ram {
+            0.45
+        } else {
+            0.40
+        };
+        let bpp = 25.4e-3 / c.cat_cells_cpsi.clamp(100.0, 1200.0).sqrt();
+        Sizes {
+            rated,
+            primary_area,
+            primary_radius: r1,
+            primary,
+            collectors,
+            header,
+            groups,
+            secondary: 0.6 * nominal,
+            branch_area,
+            main_area,
+            joined,
+            run,
+            unequal_run,
+            cat: c.has_cat && !rig.stubs,
+            gpf: c.has_gpf,
+            // cell pitch less a 0.11 mm wall and the washcoat
+            cat_channel_radius: 0.5 * (bpp - 0.16e-3),
+            boxes,
+            // the tubes, and the holes in the baffles beside them
+            tube_ratio: 0.8 + 0.4 * o,
+            turbo,
+            screamer: turbo && c.wastegate == "external",
+            runner: c.intake_runner_m + 0.9 * bore,
+            runner_area,
+            plenum: vd_real * if turbo { 0.8 } else { 1.1 },
+            throttle_area,
+            itb,
+            airbox,
+            snorkel,
+            snorkel_area,
+            pod,
+            ram,
+        }
+    }
+}
+
+/// The (first) cylinder behind a port.
+pub fn port_cyl(rig: &Rig, port: usize) -> usize {
+    rig.port.iter().position(|p| *p == port).unwrap_or(0)
+}
+
+/// Which ports share a collector.
+///
+/// `Rig` goes by the cfg's bank angles.  For a flat FOUR those are listed
+/// 1,2 | 3,4 while its cylinders are numbered alternately left and right: as
+/// written, two cylinders of one bank would reach TDC together, which a
+/// boxer's crank cannot do (its opposed pistons do).  Where that shows, the
+/// banks are put back so that pistons at TDC together face each other -- it
+/// is what makes an unequal header speak in half orders.
+fn collectors(rig: &Rig) -> Vec<Vec<usize>> {
+    let flat = rig.banks == 2 && rig.n == 4 && rig.bank_angle_deg.iter().all(|a| a.abs() > 80.0);
+    if flat {
+        let together = |a: usize, b: usize| {
+            let d = (rig.fire_deg[a] - rig.fire_deg[b]).rem_euclid(360.0);
+            d.min(360.0 - d) < 1.0
+        };
+        if let [a, b] = rig.collectors[0][..] {
+            if together(a, b) {
+                // a's neighbour is the cylinder firing half a turn after it
+                let next = (0..4)
+                    .find(|k| ((rig.fire_deg[*k] - rig.fire_deg[a]).rem_euclid(720.0) - 180.0).abs() < 1.0)
+                    .unwrap_or(b);
+                let other: Vec<usize> = (0..4).filter(|k| *k != a && *k != next).collect();
+                return vec![vec![a, next], other];
+            }
+        }
+    }
+    rig.collectors.clone()
+}

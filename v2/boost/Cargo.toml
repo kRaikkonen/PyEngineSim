@@ -1,0 +1,14 @@
+[package]
+name = "v2-boost"
+version.workspace = true
+edition.workspace = true
+
+[lib]
+name = "v2_boost"
+
+[dependencies]
+v2-base = { path = "../base" }
+
+# the real gas side, to judge the machines in the loop they run in
+[dev-dependencies]
+v2-gas = { path = "../gas" }

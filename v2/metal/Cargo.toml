@@ -1,0 +1,10 @@
+[package]
+name = "v2-metal"
+version.workspace = true
+edition.workspace = true
+
+[lib]
+name = "v2_metal"
+
+[dependencies]
+v2-base = { path = "../base" }

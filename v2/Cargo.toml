@@ -1,0 +1,25 @@
+# V2 -- the engine voice, written from scratch (2026-12-30).
+# The only thing it shares with the rest of the repository is the car cfg
+# (one entry of docs/presets.json / configs/engines/*.json).  See DESIGN.md.
+#
+#   base    cfg, the car's layout (Rig), the signals the modules exchange, maths
+#   gas     cylinders, valves, exhaust and intake ducts
+#   metal   everything that travels through metal: block, covers, shells, mounts
+#   boost   ecu, turbochargers, superchargers, blow-off, wastegate, MGU
+#   voice   the listener, the output stage, the glue, the C ABI, the renderer
+#
+# No external crates.
+[workspace]
+resolver = "2"
+members = ["base", "gas", "metal", "boost", "voice"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+
+[profile.release]
+opt-level = 3
+debug = 1
+
+[profile.dev]
+opt-level = 2

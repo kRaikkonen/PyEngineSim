@@ -812,31 +812,40 @@ class App:
             self.synth.start()
 
     def toggle_v2(self, on=None):
-        """The v2 voice on / off: the compiled core (core/, Rust) plays the
-        car instead of the old sound chain.  Exhaust only so far -- see
-        engine_sim/core_voice.py."""
-        from . import core_voice
+        """The v2 voice on / off: the engine computed live from the car's cfg
+        by the compiled library in v2/ (gas, metal, boost, listener), instead
+        of the classic sound chain.  See engine_sim/voice2.py."""
+        from . import voice2
         sy = self.synth
         if sy is None:
             return
         on = (not sy.v2_on) if on is None else on
+        zh = self.lang == "zh"
         if not on:
             sy.v2_on = False
-            self._flash("声音：旧链" if self.lang == "zh" else "voice: classic")
+            self._flash("声音：经典" if zh else "voice: classic")
             return
-        if not core_voice.available():
-            self._flash("v2 core not built:  cd core && cargo build --release")
+        if not voice2.available():
+            self._flash("v2 未编译：cd v2 && cargo build --release" if zh
+                        else "v2 not built:  cd v2 && cargo build --release")
             return
-        try:
-            if sy.v2 is None or sy.v2.key != self.current_key:
-                sy.v2 = core_voice.CoreVoice(self.sim, self.current_key, sy.sample_rate)
-        except Exception as exc:                 # a refused spec, an old DLL
-            sy.v2 = None
-            self._flash("v2: %s" % exc)
-            return
+        # the wish is noted at once (it survives a car change); until the voice
+        # is there the classic one plays, then the two crossfade
         sy.v2_on = True
-        self._flash("声音：v2 新核心（目前只有排气）[N]" if self.lang == "zh"
-                    else "voice: V2 core (exhaust only)  [N]")
+        playing = ("声音：V2 新引擎（物理实时计算：气流+金属+增压）[N]" if zh
+                   else "voice: V2, computed live (gas + metal + boost)  [N]")
+        if sy.v2 is not None:
+            self._flash(playing)
+            return
+        self._flash("声音：V2 准备中…" if zh else "voice: V2, getting ready ...")
+
+        def done(exc):
+            if exc is not None:
+                sy.v2_on = False
+                self._flash("v2: %s" % exc)
+            elif sy.v2_on:
+                self._flash(playing)
+        voice2.build(sy, self.sim, self.current_key, lambda: self.synth is sy, done)
 
     def cycle_device(self, step=1):
         if len(self.devices) > 1:

@@ -1,0 +1,8 @@
+[package]
+name = "v2-base"
+version.workspace = true
+edition.workspace = true
+
+[lib]
+name = "v2_base"
+

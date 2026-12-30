@@ -1,0 +1,351 @@
+//! The door for other languages (C ABI).
+//!
+//! One thread renders; any thread may talk to the voice meanwhile.  What the
+//! callers say is left in a letter box of atomics that the renderer empties at
+//! the start of each block, so nobody waits and nothing is locked.  No panic
+//! crosses the border: a call that fails returns an error value, and
+//! `v2_last_error` says why.
+//!
+//! Create, destroy: not while a render call of the same voice is running.
+
+use crate::scene::LAYERS;
+use crate::{Voice, VIEWS};
+use std::cell::{RefCell, UnsafeCell};
+use std::ffi::{c_char, c_float, c_int, CStr, CString};
+use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
+use v2_base::{Cfg, Drive};
+
+/// Bump when a signature or `V2Status` changes.
+pub const ABI: c_int = 1;
+
+pub struct V2Voice {
+    voice: UnsafeCell<Voice>,
+    n_tips: usize,
+    drive: [AtomicU32; 8],
+    fresh: AtomicBool,
+    view: AtomicU32,
+    layer: [AtomicU32; LAYERS],
+    volume: AtomicU32,
+    open: AtomicBool,
+    reset: AtomicBool,
+    dead: AtomicBool,
+    status: [AtomicU32; STATUS],
+}
+
+/// Numbers in `V2Status`, all f32.
+const STATUS: usize = 16;
+
+/// The state after the last block.  Every field is a float, so that no
+/// language has to think about padding.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct V2Status {
+    pub rpm: c_float,
+    /// charge pressure before the throttle, bar over atmosphere
+    pub boost_bar: c_float,
+    /// manifold pressure, bar absolute
+    pub plenum_bar: c_float,
+    /// shaft speeds of up to four turbos / blowers, rpm
+    pub shaft_rpm: [c_float; 4],
+    /// 1 while unlit charge is going into the exhaust
+    pub afterfire: c_float,
+    pub throttle: c_float,
+    pub exhaust_valve: c_float,
+    /// playback gain, dB (1 Pa -> full scale), and the learned trim in it
+    pub gain_db: c_float,
+    pub trim_db: c_float,
+    /// level of the last block, dB re 20 uPa, as at the ear before playback
+    pub spl_db: c_float,
+    /// times the voice had to start over after a bad number
+    pub faults: c_float,
+    pub crank_deg: c_float,
+    pub mouths: c_float,
+}
+
+thread_local! {
+    static ERROR: RefCell<CString> = RefCell::new(CString::default());
+}
+
+fn complain(why: impl Into<String>) {
+    let s = CString::new(why.into().replace('\0', " ")).unwrap_or_default();
+    ERROR.with(|e| *e.borrow_mut() = s);
+}
+
+/// Runs `f`; a panic becomes `bad` and an error text.
+fn guard<T>(bad: T, f: impl FnOnce() -> T) -> T {
+    match catch_unwind(AssertUnwindSafe(f)) {
+        Ok(v) => v,
+        Err(p) => {
+            let why = p
+                .downcast_ref::<&str>()
+                .map(|s| s.to_string())
+                .or_else(|| p.downcast_ref::<String>().cloned())
+                .unwrap_or_else(|| "panic".into());
+            complain(format!("internal: {why}"));
+            bad
+        }
+    }
+}
+
+fn put(a: &AtomicU32, v: f32) {
+    a.store(v.to_bits(), Relaxed);
+}
+fn get(a: &AtomicU32) -> f32 {
+    f32::from_bits(a.load(Relaxed))
+}
+
+/// The ABI's number.
+#[no_mangle]
+pub extern "C" fn v2_abi() -> c_int {
+    ABI
+}
+
+/// "v2-voice 0.1.0", valid for ever.
+#[no_mangle]
+pub extern "C" fn v2_version() -> *const c_char {
+    concat!("v2-voice ", env!("CARGO_PKG_VERSION"), "\0").as_ptr() as *const c_char
+}
+
+/// Why the last call on this thread failed.  Valid until the next one fails.
+#[no_mangle]
+pub extern "C" fn v2_last_error() -> *const c_char {
+    ERROR.with(|e| e.borrow().as_ptr())
+}
+
+/// A voice for one car: its cfg as JSON text (UTF-8), the output's sample
+/// rate.  Null on failure.  Takes a second or so of one-off calibration.
+///
+/// # Safety
+/// `json` must be a valid, NUL-terminated string.
+#[no_mangle]
+pub unsafe extern "C" fn v2_create(json: *const c_char, sample_rate: c_float) -> *mut V2Voice {
+    guard(std::ptr::null_mut(), || {
+        if json.is_null() {
+            complain("no cfg");
+            return std::ptr::null_mut();
+        }
+        if !(20_000.0..=100_000.0).contains(&sample_rate) {
+            complain(format!("sample rate {sample_rate}: 24000 to 96000 wanted"));
+            return std::ptr::null_mut();
+        }
+        let cfg = match unsafe { CStr::from_ptr(json) }.to_str().map_err(|e| e.to_string()).and_then(Cfg::parse) {
+            Ok(c) => c,
+            Err(e) => {
+                complain(format!("cfg: {e}"));
+                return std::ptr::null_mut();
+            }
+        };
+        let voice = Voice::new(&cfg, sample_rate as f64);
+        let n_tips = v2_base::Rig::new(&cfg).tips.len();
+        let zero = || AtomicU32::new(0);
+        Box::into_raw(Box::new(V2Voice {
+            voice: UnsafeCell::new(voice),
+            n_tips,
+            drive: std::array::from_fn(|_| zero()),
+            fresh: AtomicBool::new(false),
+            view: zero(),
+            layer: std::array::from_fn(|_| zero()),
+            volume: AtomicU32::new(1.0f32.to_bits()),
+            open: AtomicBool::new(true),
+            reset: AtomicBool::new(false),
+            dead: AtomicBool::new(false),
+            status: std::array::from_fn(|_| zero()),
+        }))
+    })
+}
+
+/// # Safety
+/// `v` must come from `v2_create` and not be used afterwards.
+#[no_mangle]
+pub unsafe extern "C" fn v2_destroy(v: *mut V2Voice) {
+    if !v.is_null() {
+        guard((), || drop(unsafe { Box::from_raw(v) }));
+    }
+}
+
+/// The state of the world, as often as the caller has it (10-120 a second).
+/// rpm; pedal 0..1; gear (0 neutral, negative reverse); road speed in m/s;
+/// clutch 0 open .. 1 shut; ignition; a torque cut of the caller's own;
+/// coolant in deg C.
+///
+/// # Safety
+/// `v` must be a live voice.
+#[no_mangle]
+pub unsafe extern "C" fn v2_set_drive(
+    v: *mut V2Voice, rpm: c_float, pedal: c_float, gear: c_int, speed: c_float, clutch: c_float,
+    ignition: c_int, cut: c_int, coolant_c: c_float,
+) {
+    if let Some(v) = unsafe { v.as_ref() } {
+        for (a, x) in v.drive.iter().zip([
+            rpm, pedal, gear as f32, speed, clutch, (ignition != 0) as i32 as f32, (cut != 0) as i32 as f32, coolant_c,
+        ]) {
+            put(a, x);
+        }
+        v.fresh.store(true, Relaxed);
+    }
+}
+
+/// 0 behind the car, 1 driver's seat, 2 open engine bay.
+///
+/// # Safety
+/// `v` must be a live voice.
+#[no_mangle]
+pub unsafe extern "C" fn v2_set_view(v: *mut V2Voice, view: c_int) {
+    if let Some(v) = unsafe { v.as_ref() } {
+        v.view.store(view.clamp(0, 2) as u32, Relaxed);
+    }
+}
+
+/// layer: 0 exhaust, 1 intake, 2 metal, 3 boost.  dB, 0 = physical balance,
+/// -90 or less = off.
+///
+/// # Safety
+/// `v` must be a live voice.
+#[no_mangle]
+pub unsafe extern "C" fn v2_set_layer_gain(v: *mut V2Voice, layer: c_int, db: c_float) {
+    if let Some(a) = unsafe { v.as_ref() }.and_then(|v| v.layer.get(layer as usize)) {
+        put(a, db);
+    }
+}
+
+/// Linear playback volume, 1 = as designed.
+///
+/// # Safety
+/// `v` must be a live voice.
+#[no_mangle]
+pub unsafe extern "C" fn v2_set_volume(v: *mut V2Voice, volume: c_float) {
+    if let Some(v) = unsafe { v.as_ref() } {
+        put(&v.volume, volume);
+    }
+}
+
+/// 1: fade in, 0: fade out, over 50 ms.
+///
+/// # Safety
+/// `v` must be a live voice.
+#[no_mangle]
+pub unsafe extern "C" fn v2_set_open(v: *mut V2Voice, open: c_int) {
+    if let Some(v) = unsafe { v.as_ref() } {
+        v.open.store(open != 0, Relaxed);
+    }
+}
+
+/// Start over with a cold, silent car at the next block.  That one block
+/// allocates.
+///
+/// # Safety
+/// `v` must be a live voice.
+#[no_mangle]
+pub unsafe extern "C" fn v2_reset(v: *mut V2Voice) {
+    if let Some(v) = unsafe { v.as_ref() } {
+        v.reset.store(true, Relaxed);
+    }
+}
+
+/// # Safety
+/// `out` must have room for `frames * width` floats.
+unsafe fn block(v: *mut V2Voice, out: *mut c_float, frames: c_int, parts: bool) -> c_int {
+    let width = if parts { 2 + 2 * LAYERS } else { 2 };
+    let (Some(h), false, true) = (unsafe { v.as_ref() }, out.is_null(), frames >= 0) else {
+        complain("render: null pointer or negative length");
+        return -1;
+    };
+    let out = unsafe { std::slice::from_raw_parts_mut(out, frames as usize * width) };
+    if h.dead.load(Relaxed) {
+        out.fill(0.0);
+        complain("this voice failed earlier; create a new one");
+        return -1;
+    }
+    let ok = guard(-1, || {
+        // only the rendering thread ever touches the voice
+        let voice = unsafe { &mut *h.voice.get() };
+        if h.reset.swap(false, Relaxed) {
+            voice.reset();
+        }
+        // before the drive: opening takes that drive as it comes
+        voice.set_open(h.open.load(Relaxed));
+        if h.fresh.swap(false, Relaxed) {
+            let d: [f32; 8] = std::array::from_fn(|i| get(&h.drive[i]));
+            voice.set_drive(Drive {
+                rpm: d[0], pedal: d[1], gear: d[2] as i32, speed: d[3], clutch: d[4],
+                ignition: d[5] != 0.0, cut: d[6] != 0.0, coolant_c: d[7],
+            });
+        }
+        voice.set_view(VIEWS[h.view.load(Relaxed) as usize % 3]);
+        for (l, a) in h.layer.iter().enumerate() {
+            voice.set_layer_gain(l, get(a));
+        }
+        voice.set_volume(get(&h.volume));
+        if parts {
+            voice.render_parts(out);
+        } else {
+            voice.render(out);
+        }
+        report(h, voice, out, width);
+        frames
+    });
+    if ok < 0 {
+        // a panic in mid-block leaves the voice in an unknown state
+        h.dead.store(true, Relaxed);
+        out.fill(0.0);
+    }
+    ok
+}
+
+fn report(h: &V2Voice, voice: &Voice, out: &[f32], width: usize) {
+    let b = voice.bus();
+    let e: f64 = out.chunks_exact(width).map(|f| 0.5 * (f[0] as f64 * f[0] as f64 + f[1] as f64 * f[1] as f64)).sum();
+    let level = 10.0 * (e / (out.len() / width).max(1) as f64).max(1e-20).log10();
+    let gain = voice.master().gain_db(voice.view());
+    let rpm = |w: f32| if w.is_finite() { w * 30.0 / std::f32::consts::PI } else { 0.0 };
+    let s: [f32; STATUS] = [
+        rpm(b.omega),
+        (b.boost.p_charge * b.boost.blower_pr - v2_base::P_ATM as f32) * 1e-5,
+        b.gas.p_plenum * 1e-5,
+        rpm(b.boost.shaft[0]), rpm(b.boost.shaft[1]), rpm(b.boost.shaft[2]), rpm(b.boost.shaft[3]),
+        voice.afterfire() as i32 as f32,
+        b.ecu.throttle,
+        b.ecu.exhaust_valve,
+        gain,
+        voice.master().trim_db(),
+        level as f32 - gain + 94.0,
+        voice.faults() as f32,
+        b.crank_deg as f32,
+        h.n_tips as f32,
+    ];
+    for (a, x) in h.status.iter().zip(s) {
+        put(a, x);
+    }
+}
+
+/// `frames` of interleaved stereo.  Returns the frames written, or -1 (and
+/// silence).
+///
+/// # Safety
+/// `v` must be a live voice and `out` hold `2 * frames` floats.
+#[no_mangle]
+pub unsafe extern "C" fn v2_render(v: *mut V2Voice, out: *mut c_float, frames: c_int) -> c_int {
+    unsafe { block(v, out, frames, false) }
+}
+
+/// As `v2_render`, ten channels wide: the mix, then exhaust, intake, metal,
+/// boost, each left and right, at the level they have in the mix.
+///
+/// # Safety
+/// `v` must be a live voice and `out` hold `10 * frames` floats.
+#[no_mangle]
+pub unsafe extern "C" fn v2_render_stems(v: *mut V2Voice, out: *mut c_float, frames: c_int) -> c_int {
+    unsafe { block(v, out, frames, true) }
+}
+
+/// # Safety
+/// `v` must be a live voice, `out` a writable `V2Status`.
+#[no_mangle]
+pub unsafe extern "C" fn v2_status(v: *const V2Voice, out: *mut V2Status) -> c_int {
+    let (Some(v), Some(o)) = (unsafe { v.as_ref() }, unsafe { out.as_mut() }) else { return -1 };
+    let s: [f32; STATUS] = std::array::from_fn(|i| get(&v.status[i]));
+    // V2Status is sixteen floats in this order
+    *o = unsafe { std::mem::transmute::<[f32; STATUS], V2Status>(s) };
+    0
+}
