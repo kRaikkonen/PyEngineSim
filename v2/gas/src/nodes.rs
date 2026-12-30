@@ -475,6 +475,12 @@ impl Mouth {
         self
     }
     pub fn control(&mut self, rho: f64, n: f64) {
+        // a stopped engine's last breath must not end in denormals
+        for v in [&mut self.i_l, &mut self.p_l, &mut self.dir, &mut self.m, &mut self.m1] {
+            if v.abs() < 1e-15 {
+                *v = 0.0;
+            }
+        }
         let area = std::f64::consts::PI * self.radius * self.radius;
         self.q.aim(1.0 / (2.0 * rho * area * area), n);
         if let Some(t) = &mut self.turb {
