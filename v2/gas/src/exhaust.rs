@@ -327,14 +327,18 @@ impl Exhaust {
                 }
                 _ => joined = col.iter().map(|p| runner[*p]).collect(),
             }
-            let lead_len = if s.turbo { 0.06 } else { 0.12 };
+            let lead_len = if s.turbo { 0.06 } else { 0.16 };
             let lead = bld.line(lead_len, collector_area, Feed::Lines(joined.clone()), rated_c);
             let mut e: Vec<usize> = joined.iter().map(|l| b(*l)).collect();
             e.push(a(lead));
             // merge cone, or what the manifold adds behind the runners and the
             // volute up to its throat (0.08-0.3 l on road-car turbines)
             let vol = if s.turbo { 0.02 * rig.swept_total() / n_col as f64 + 0.8e-4 } else { 0.05 * collector_area * joined.len() as f64 };
-            let j = bld.net.junction(e, vol, lead);
+            // A merge cone is a piece of pipe some 10 cm long, not a chamber: its
+            // gas counts in the pipe that leads away.  Lumped at the merge,
+            // the volume of six runners' cone is a low-pass at 1.3 kHz that
+            // no real header has.
+            let j = bld.net.junction(e, if s.turbo { vol } else { 0.005 * collector_area }, lead);
             bld.arms(j);
             x.lead.push(lead);
             x.slug_v = vol;

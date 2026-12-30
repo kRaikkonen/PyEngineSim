@@ -190,6 +190,10 @@ fn steps_do_not_click() {
     for key in ["aven", "2jzst", "audiv8", "8", "lfax"] {
         for (name, step) in steps {
             let mut b = Bench::car(key, SR);
+            // nothing ever blows into a naturally aspirated car
+            if name == "blower" && b.cfg.induction == "na" {
+                continue;
+            }
             b.command(0.6 * b.cfg.redline_rpm, 1.0);
             b.settle(1.0);
             let mut x = record(&mut b, 0.4);
