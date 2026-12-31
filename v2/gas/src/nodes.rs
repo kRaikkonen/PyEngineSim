@@ -7,8 +7,9 @@
 //! written in explicitly: turbulence and combustion.
 
 use crate::noise::Turbulence;
-use crate::thermo::{orifice, Glide, Nozzle, R_GAS};
-use v2_base::P_ATM;
+use crate::thermo::{orifice, pow_fast, Glide, Nozzle, R_GAS};
+use std::f64::consts::PI;
+use v2_base::{P_ATM, T_AMB};
 
 /// Wave variables at every line end: end = 2 * line + (0 at a, 1 at b).
 pub struct Waves {
@@ -29,6 +30,10 @@ pub struct Branch {
     pub l: f64,
     pub r: f64,
     pub c: Glide,
+    /// mass per unit of flow (see warmth.rs)
+    pub heavy: Glide,
+    /// viscosity re what `r` was given for
+    pub thick: Glide,
     i: f64,
     v_l: f64,
     v_c: f64,
@@ -37,20 +42,20 @@ pub struct Branch {
 
 impl Branch {
     pub fn new(l: f64, r: f64, c: f64, sr: f64) -> Branch {
-        Branch { l, r, c: Glide::new(c), i: 0.0, v_l: 0.0, v_c: 0.0, half_t: 0.5 / sr }
+        Branch { l, r, c: Glide::new(c), heavy: Glide::new(1.0), thick: Glide::new(1.0), i: 0.0, v_l: 0.0, v_c: 0.0, half_t: 0.5 / sr }
     }
     /// Trapezoidal companion: flow into the branch = g (p + h).
     #[inline(always)]
     fn companion(&mut self) -> (f64, f64) {
-        let xl = self.l / self.half_t;
+        let xl = self.l * self.heavy.step() / self.half_t;
         let xc = self.half_t / self.c.step();
-        (1.0 / (xl + self.r + xc), xl * self.i + self.v_l - self.v_c - xc * self.i)
+        (1.0 / (xl + self.r * self.thick.step() + xc), xl * self.i + self.v_l - self.v_c - xc * self.i)
     }
     #[inline(always)]
     fn update(&mut self, p: f64, i: f64) {
         self.v_c += self.half_t / self.c.v * (i + self.i);
         self.i = i;
-        self.v_l = p - self.r * i - self.v_c;
+        self.v_l = p - self.r * self.thick.v * i - self.v_c;
     }
     /// mass stored above ambient (kg)
     pub fn stored(&self) -> f64 {
@@ -72,6 +77,8 @@ pub struct Arm {
     lossy: bool,
     /// 1 / (2 rho A^2)
     q: Glide,
+    /// mass per unit of flow
+    pub heavy: f64,
     /// flow into the junction last sample (kg/s)
     pub m: f64,
     /// pressure that drives it this sample
@@ -84,15 +91,30 @@ pub struct Arm {
 /// far above U / D passes them without paying the K rho U that slow changes
 /// pay.  The part of the flow that sways about the adjusted value pays its own
 /// quadratic loss instead: that is what damps a pipe with no mean flow in it.
-/// Edges, where a jet leaves the wall, stay quasi-steady.
+///
+/// The jet behind an edge is not quasi-steady either.  Munt's exact solution
+/// for the mouth of a pipe (1977, 1990; measured by Peters et al. 1993, solved
+/// again in tools/v2_munt.py) has the whole dynamic pressure lost only below
+/// w a / U = 0.4; a first-order lag of part of the loss, with `JET_LEFT` left at
+/// once and a corner at `JET_CORNER` U / a, fits its resistance to 0.03 rho c M
+/// at equal densities AND gives the shorter end correction a mouth has at low
+/// speed (0.26 a for 0.61 a).
 #[derive(Clone, Copy, Debug)]
 pub struct Lag {
-    /// flow the losses have adjusted to (kg/s)
+    /// flow the friction, and the jet, have adjusted to (kg/s)
     s: f64,
+    jet: f64,
     /// running mean of |flow|: the speed at which they adjust
     mean: f64,
     /// share of it that stays from one sample to the next, 1 / (1 + rate dt)
     stay: Glide,
+    jet_stay: Glide,
+    /// K / (2 rho A^2) of the jet's lagging share, for the way the gas goes
+    /// on the whole
+    jet_q: Glide,
+    lean: f64,
+    /// share of the edge's loss that follows at once
+    left: Glide,
 }
 
 /// Rate (rad/s) at which friction and bends adjust, x U / D.  Turbulent pipe
@@ -100,30 +122,57 @@ pub struct Lag {
 /// the wall, where most of the drag is made: 0.5-3.
 const LAG_RATE: f64 = 1.5;
 
+/// Fits to Munt's solution for a jet as dense as what it blows into; a mouth's
+/// hot jet has less grip on the heavy air around it (see `Mouth::control`).
+/// The same numbers serve the edges inside the pipes (measured area expansions
+/// change over from quasi-steady at the same w a / U of about 1: Boij and
+/// Nilsson 2003; how much is left behind an edge in a duct is an estimate,
+/// 0.3-0.7).
+const JET_LEFT: f64 = 0.48;
+const JET_CORNER: f64 = 1.33;
+
 impl Lag {
     fn new() -> Lag {
-        Lag { s: 0.0, mean: 0.0, stay: Glide::new(0.0) }
+        let z = Glide::new(0.0);
+        Lag { s: 0.0, jet: 0.0, mean: 0.0, stay: z, jet_stay: z, jet_q: z, lean: 0.0, left: Glide::new(1.0) }
     }
-    fn aim(&mut self, rho: f64, area: f64, sr: f64, n: f64) {
-        if self.s.abs() < 1e-12 {
-            self.s = 0.0;
+    /// `q`: 1 / (2 rho area^2); `k`: the edge's loss coefficients;
+    /// `thin`: density of what the jet blows into over its own.
+    #[allow(clippy::too_many_arguments)]
+    fn aim(&mut self, rho: f64, area: f64, k: [f64; 2], q: f64, thin: f64, sr: f64, n: f64) {
+        for s in [&mut self.s, &mut self.jet] {
+            if s.abs() < 1e-12 {
+                *s = 0.0;
+            }
         }
-        let u = self.mean / (rho * area);
-        self.stay.aim(1.0 / (1.0 + LAG_RATE * u.max(2.0) / (1.13 * area.sqrt()) / sr), n);
+        let u = (self.mean / (rho * area)).max(2.0);
+        let d = 1.13 * area.sqrt();
+        self.stay.aim(1.0 / (1.0 + LAG_RATE * u / d / sr), n);
+        let left = JET_LEFT * pow_fast(thin, -0.85);
+        let corner = 2.0 * JET_CORNER * pow_fast(thin, -0.55);
+        self.jet_stay.aim(1.0 / (1.0 + corner * u / d / sr), n);
+        self.lean += 0.1 * ((self.jet / (self.mean + 1e-9)).clamp(-1.0, 1.0) - self.lean);
+        let k = 0.5 * (k[0] + k[1]) + 0.5 * self.lean * (k[0] - k[1]);
+        self.jet_q.aim((1.0 - left) * k * q, n);
+        self.left.aim(left, n);
     }
-    /// Friction and bends, coefficient `q` = ks / (2 rho A^2), as `slope` m +
-    /// `back` s: the adjusted flow s1 = stay s + (1 - stay) m pays q |s| s1,
-    /// the sway about it q |m - s| (m - s).  The two together never drive.
+    /// What lags, as `slope` m + `back`: an adjusted flow s1 = stay s +
+    /// (1 - stay) m pays q |s| s1, the sway about it q |m - s| (m - s).  The two
+    /// together never drive.  `q` = ks / (2 rho A^2).
     #[inline(always)]
     fn drag(&mut self, q: f64, m: f64) -> (f64, f64) {
-        let stay = self.stay.step();
-        let (slow, sway) = (q * self.s.abs(), q * stay * (m - self.s).abs());
-        ((1.0 - stay) * slow + sway, stay * slow - sway)
+        let part = |q: f64, stay: f64, s: f64| {
+            let (slow, sway) = (q * s.abs(), q * stay * (m - s).abs());
+            ((1.0 - stay) * slow + sway, (stay * slow - sway) * s)
+        };
+        let f = part(q, self.stay.step(), self.s);
+        let j = part(self.jet_q.step(), self.jet_stay.step(), self.jet);
+        (f.0 + j.0, f.1 + j.1)
     }
     #[inline(always)]
     fn follow(&mut self, m: f64) {
-        let s = m + self.stay.v * (self.s - m);
-        self.s = s;
+        self.s = m + self.stay.v * (self.s - m);
+        self.jet = m + self.jet_stay.v * (self.jet - m);
         self.mean += 2e-4 * (m.abs() - self.mean);
     }
 }
@@ -145,7 +194,7 @@ pub struct Junction {
 
 impl Junction {
     pub fn new(ends: Vec<usize>, cap: f64, sr: f64) -> Junction {
-        let ends = ends.into_iter().map(|end| Arm { end, k: [0.0; 2], ks: 0.0, lossy: false, q: Glide::new(0.0), m: 0.0, e: 0.0, lag: Lag::new() }).collect();
+        let ends = ends.into_iter().map(|end| Arm { end, k: [0.0; 2], ks: 0.0, lossy: false, q: Glide::new(0.0), heavy: 1.0, m: 0.0, e: 0.0, lag: Lag::new() }).collect();
         Junction { ends, cap: Glide::new(cap), s: 0.0, branch: None, source: 0.0, p: 0.0, two_fs: 2.0 * sr }
     }
     pub fn with_branch(mut self, b: Branch) -> Junction {
@@ -164,12 +213,11 @@ impl Junction {
             let mut y = w.y[a.end];
             a.e = 2.0 * w.inc[a.end];
             if a.lossy {
-                let s = a.lag.s;
                 let q = a.q.step();
                 let (slope, back) = a.lag.drag(q * a.ks, a.m);
-                let re = q * a.k[(a.m < 0.0) as usize] * a.m.abs() + slope;
+                let re = q * a.lag.left.step() * a.k[(a.m < 0.0) as usize] * a.m.abs() + slope;
                 y /= 1.0 + re * y;
-                a.e -= back * s;
+                a.e -= back;
             }
             a.m = y;
             num += y * a.e;
@@ -202,14 +250,44 @@ impl Junction {
             a.lossy = a.k[0] + a.k[1] + a.ks > 0.0;
             if a.lossy {
                 let (rho, area) = line(a.end);
-                a.q.aim(1.0 / (2.0 * rho * area * area), n);
-                a.lag.aim(rho, area, 0.5 * self.two_fs, n);
+                let q = a.heavy / (2.0 * rho * area * area);
+                a.q.aim(q, n);
+                a.lag.aim(rho, area, a.k, q, 1.0, 0.5 * self.two_fs, n);
             }
         }
     }
     /// mass held above ambient (kg)
     pub fn stored(&self) -> f64 {
         2.0 * self.cap.v * self.s + self.branch.as_ref().map_or(0.0, |b| b.stored())
+    }
+}
+
+/// The gas that has to swing round the rim where a tube opens into a box: a
+/// mass, as at a mouth, with a resistance across it for the sound that leaves
+/// the rim as from a loudspeaker in a wall.  Waves in one dimension know
+/// nothing of it, and pass a silencer above 2 kHz far too easily.
+#[derive(Clone, Copy, Debug)]
+pub struct Rim {
+    /// the line end of the narrower side
+    end: usize,
+    /// half a sample over the mass l/A
+    gl: Glide,
+    g0: f64,
+    i_l: f64,
+    p_l: f64,
+}
+
+/// Resistance across a rim's mass re the tube's own impedance: with l = 0.85 r
+/// it gives (kr)^2 / 2, a piston in a wide wall.
+const RIM_R: f64 = 1.44;
+
+impl Rim {
+    /// Tube of area `small` opening into the wall of a box of section `wide`.
+    /// Karal (1953): l = 8 r / (3 pi) (1 - 1.25 r1 / r2), for a tube in the
+    /// middle of a round box; off centre it is up to half as long again.
+    pub fn new(end: usize, small: f64, wide: f64, sr: f64) -> Rim {
+        let l = 8.0 / (3.0 * PI) * (small / PI).sqrt() * (1.0 - 1.25 * (small / wide).sqrt()).max(0.0);
+        Rim { end, gl: Glide::new(0.5 / sr * small / l.max(1e-4)), g0: 0.5 / sr * small / l.max(1e-4), i_l: 0.0, p_l: 0.0 }
     }
 }
 
@@ -232,6 +310,9 @@ pub struct Loss {
     pub turb: Option<Turbulence>,
     /// rms unsteady part of the pressure loss, re its mean
     pub unsteady: f64,
+    pub rim: Option<Rim>,
+    /// mass per unit of flow
+    pub heavy: f64,
     pub m: f64,
     lag: Lag,
 }
@@ -245,7 +326,7 @@ pub const UNSTEADY: f64 = 0.012;
 
 impl Loss {
     pub fn new(a: usize, b: usize, r1: f64, k_fwd: f64, k_rev: f64, area: f64) -> Loss {
-        Loss { a, b, r1, k: [k_fwd, k_rev], ks: 0.0, area, q: Glide::new(1.0 / (2.0 * 0.5 * area * area)), turb: None, unsteady: 0.0, m: 0.0, lag: Lag::new() }
+        Loss { a, b, r1, k: [k_fwd, k_rev], ks: 0.0, area, q: Glide::new(1.0 / (2.0 * 0.5 * area * area)), turb: None, unsteady: 0.0, rim: None, heavy: 1.0, m: 0.0, lag: Lag::new() }
     }
     pub fn noisy(mut self, seed: u64, unsteady: f64, sr: f64) -> Loss {
         self.turb = Some(Turbulence::new(seed, sr));
@@ -253,8 +334,17 @@ impl Loss {
         self
     }
     pub fn control(&mut self, rho: f64, sr: f64, n: f64) {
-        self.q.aim(1.0 / (2.0 * rho * self.area * self.area), n);
-        self.lag.aim(rho, self.area, sr, n);
+        let q = self.heavy / (2.0 * rho * self.area * self.area);
+        self.q.aim(q, n);
+        self.lag.aim(rho, self.area, self.k, q, 1.0, sr, n);
+        if let Some(k) = &mut self.rim {
+            k.gl.aim(k.g0 / self.heavy, n);
+            for v in [&mut k.i_l, &mut k.p_l] {
+                if v.abs() < 1e-15 {
+                    *v = 0.0;
+                }
+            }
+        }
         if let Some(t) = &mut self.turb {
             let u = self.m.abs() / (rho * self.area);
             // Strouhal 0.2 on the passage diameter
@@ -273,10 +363,21 @@ impl Loss {
         }
         let z = za + zb + self.r1;
         let (slope, back) = self.lag.drag(q * self.ks, self.m);
-        let x = x - back * self.lag.s;
-        let z = z + slope;
-        let r2 = q * self.k[(x < 0.0) as usize];
+        let (mut x, mut z) = (x - back, z + slope);
+        let mut rim = (0.0, 0.0);
+        if let Some(k) = &mut self.rim {
+            let ig = 1.0 / (w.y[k.end] * (1.0 / RIM_R) + k.gl.step());
+            rim = (k.i_l + k.gl.v * k.p_l, ig);
+            x += rim.0 * ig;
+            z += ig;
+        }
+        let r2 = q * self.lag.left.step() * self.k[(x < 0.0) as usize];
         let m = 2.0 * x / (z + (z * z + 4.0 * r2 * x.abs()).sqrt());
+        if let Some(k) = &mut self.rim {
+            let p = (m - rim.0) * rim.1;
+            k.i_l += k.gl.v * (p + k.p_l);
+            k.p_l = p;
+        }
         self.lag.follow(m);
         w.out[a] = w.inc[a] - m * za;
         w.out[b] = w.inc[b] + m * zb;
@@ -315,6 +416,10 @@ pub struct Gate {
     /// flow through that mass; 1 / speed of sound in the passage
     lump: f64,
     pub slow: f64,
+    /// mass per unit of flow upstream; share of its heat the gas keeps on the way
+    /// (a turbine's work)
+    pub heavy: f64,
+    pub work: Glide,
     /// room the gas takes re its mean, square root
     pub swell: f64,
     pub m: f64,
@@ -322,7 +427,7 @@ pub struct Gate {
     /// absolute pressure upstream
     pub p_up: f64,
     turb: Turbulence,
-    unsteady: f64,
+    pub unsteady: f64,
 }
 
 impl Gate {
@@ -341,6 +446,8 @@ impl Gate {
             mass: 0.0,
             lump: 0.0,
             slow: 1.0 / 340.0,
+            heavy: 1.0,
+            work: Glide::new(1.0),
             swell: 1.0,
             m: 0.0,
             m_vent: 0.0,
@@ -370,7 +477,7 @@ impl Gate {
         }
         // slope of a square law, and the pipes on both sides
         let r = 2.0 * (drive - z * m).abs() / (m.abs() + 1e-6) + z;
-        let gl = (area + 1e-6).sqrt() / self.mass;
+        let gl = (area + 1e-6).sqrt() / (self.mass * self.heavy);
         let g = gl + WHEEL_OPEN * area * self.slow;
         let x = 1.0 / (g * r);
         let m = self.lump + (m - self.lump) / (1.0 + x);
@@ -390,9 +497,12 @@ impl Gate {
         // pipes side by side that mix again on the way out, which can lose
         // energy but not make any.
         let share = if self.vent.is_some() { ((area + 1e-9) / (area + self.vent_area + 2e-9)).max(0.05) } else { 1.0 };
-        let m = self.flow(area, pu, zu / share, (P_ATM + 2.0 * w.inc[b]) / self.ratio, zb / self.ratio);
-        let m = self.drag(m, pu - P_ATM - 2.0 * w.inc[b], zu + zb, area);
-        w.out[b] = w.inc[b] + m * zb;
+        // what comes out behind a turbine is colder by its work, and smaller
+        let work = self.work.step();
+        let zk = if pu >= (P_ATM + 2.0 * w.inc[b]) / self.ratio { zb * work } else { zb };
+        let m = self.flow(area, pu, zu / share, (P_ATM + 2.0 * w.inc[b]) / self.ratio, zk / self.ratio);
+        let m = self.drag(m, pu - P_ATM - 2.0 * w.inc[b], zu + zk, area);
+        w.out[b] = w.inc[b] + m * if m >= 0.0 { zb * work } else { zb };
         let mut mv = 0.0;
         if let Some(v) = self.vent {
             let zv = w.z[v];
@@ -411,9 +521,12 @@ impl Gate {
 }
 
 /// An open mouth: exit loss (the jet's dynamic pressure is not recovered --
-/// which is also exactly the measured loss of reflection at a mouth with
-/// outflow, |R| = (1-M)/(1+M)) and the radiation impedance of an unflanged
-/// pipe, 0.25 (ka)^2 + j 0.61 ka, as a mass with a resistance across it.
+/// which is also exactly the measured loss of reflection at a mouth with slow
+/// outflow, |R| = (1-M)/(1+M); at higher frequencies less is lost, see `Lag`) and
+/// the radiation impedance of an unflanged pipe, 0.25 (ka)^2 + j 0.61 ka, as a
+/// mass with a resistance across it.  Behind the lip it is the cold, heavy
+/// air outside that is moved: hot exhaust gas radiates (T / T0)^1.5 times
+/// better than (ka)^2 / 4 of its own wave number says.
 pub struct Mouth {
     pub end: usize,
     pub radius: f64,
@@ -425,7 +538,14 @@ pub struct Mouth {
     i_l: f64,
     p_l: f64,
     half_t: f64,
-    /// mass flow out (kg/s) and its previous value
+    /// half a sample over the mass l/A in front of the mouth; the resistance
+    /// across it, re the pipe's own impedance, inverted
+    gl: Glide,
+    gr: Glide,
+    lag: Lag,
+    /// mass per unit of flow
+    pub heavy: f64,
+    /// flow out (kg/s) and its previous value
     pub m: f64,
     m1: f64,
     /// pressure just inside
@@ -445,9 +565,12 @@ pub struct Mouth {
 /// exhaust's core is hot (hot low-speed jets are quieter per thrust).
 const JET_K: f64 = 3e-5;
 
+/// Air outside (kg/m^3).
+const RHO_AIR: f64 = P_ATM / (R_GAS * T_AMB);
+
 impl Mouth {
     pub fn new(end: usize, radius: f64, sr: f64) -> Mouth {
-        let area = std::f64::consts::PI * radius * radius;
+        let area = PI * radius * radius;
         Mouth {
             end,
             radius,
@@ -457,6 +580,10 @@ impl Mouth {
             i_l: 0.0,
             p_l: 0.0,
             half_t: 0.5 / sr,
+            gl: Glide::new(0.5 / sr * PI * radius / 0.6133),
+            gr: Glide::new(1.0 / 1.5045),
+            lag: Lag::new(),
+            heavy: 1.0,
             m: 0.0,
             m1: 0.0,
             p: 0.0,
@@ -481,13 +608,22 @@ impl Mouth {
                 *v = 0.0;
             }
         }
-        let area = std::f64::consts::PI * self.radius * self.radius;
-        self.q.aim(1.0 / (2.0 * rho * area * area), n);
+        let area = PI * self.radius * self.radius;
+        let q = self.heavy / (2.0 * rho * area * area);
+        self.q.aim(q, n);
+        // density outside over inside.  Mass and resistance fit Munt's solution
+        // without flow (l = 0.613, 0.765, 0.906, 1.164 a at 1, 1.5, 2, 3; the
+        // resistance is exact at low frequency) within 3 %.
+        let thin = (RHO_AIR / (rho * self.heavy)).clamp(1.0, 4.0);
+        let l = 0.337 + 0.276 * thin;
+        self.gl.aim(self.half_t * PI * self.radius / (l * self.heavy), n);
+        self.gr.aim(0.25 * thin * thin.sqrt() / (l * l), n);
+        self.lag.aim(rho, area, self.k, q, thin, self.sr, n);
         if let Some(t) = &mut self.turb {
             let u = (self.m.abs() / (rho * area)).max(5.0);
             t.control(0.2 * u / (2.0 * self.radius), n);
             // p(1 m) = sqrt(W rho0 c0 / 4 pi); no more than sonic
-            let k = (JET_K.sqrt() / std::f64::consts::PI) * area.sqrt() / (343.0f64.powi(2) * rho.powi(3) * area.powi(4));
+            let k = self.heavy * (JET_K.sqrt() / std::f64::consts::PI) * area.sqrt() / (343.0f64.powi(2) * rho.powi(3) * area.powi(4));
             self.jet_k.aim(k, n);
         }
     }
@@ -496,17 +632,17 @@ impl Mouth {
     pub fn scatter(&mut self, w: &mut Waves) -> f64 {
         let (y, zl) = (w.y[self.end], w.z[self.end]);
         let a = w.inc[self.end];
-        // l/A with l = 0.6133 r; the parallel resistance that gives (ka)^2/4
-        let l = 0.6133 / (std::f64::consts::PI * self.radius);
-        let gl = self.half_t / l;
-        let g = y * (1.0 / 1.5045) + gl;
+        let gl = self.gl.step();
+        let g = y * self.gr.step() + gl;
         let ig = 1.0 / g;
         let h = self.i_l + gl * self.p_l;
-        let x = 2.0 * a + h * ig;
-        let z = zl + ig + self.r1;
-        let r2 = self.q.step() * self.k[(x < 0.0) as usize];
+        let (slope, back) = self.lag.drag(0.0, self.m);
+        let x = 2.0 * a + h * ig - back;
+        let z = zl + ig + self.r1 + slope;
+        let r2 = self.q.step() * self.lag.left.step() * self.k[(x < 0.0) as usize];
         let m = 2.0 * x / (z + (z * z + 4.0 * r2 * x.abs()).sqrt());
         let p_rad = (m - h) * ig;
+        self.lag.follow(m);
         self.i_l += gl * (p_rad + self.p_l);
         self.p_l = p_rad;
         w.out[self.end] = a - m * zl;

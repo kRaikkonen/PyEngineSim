@@ -59,7 +59,8 @@ pub struct Character {
     pub idle_scatter: f64,
     pub idle_misfire: f64,
     pub phaser: bool,
-    pub two_stage: bool,
+    /// two sets of lobes, one or the other at work
+    pub two_lobes: bool,
     pub lift_throttled: bool,
 }
 
@@ -78,7 +79,8 @@ impl Character {
         let race = c.straight_cut && !c.has_cat;
         let direct = matches!(c.injection.as_str(), "direct" | "dual" | "piezo");
         let formula = rig.body == Body::Formula;
-        let modern = electronic && (direct || !c.variable_valve.is_empty() || formula);
+        // (a lift switch alone is older than that: VTEC is of 1989)
+        let modern = electronic && (direct || c.has_phaser() || formula);
         let open = c.exhaust_openness;
         let car = matches!(rig.body, Body::Car | Body::Formula);
         let litres = rig.swept_total() * 1e3;
@@ -143,8 +145,8 @@ impl Character {
             idle_fill,
             idle_scatter: if fuel == FuelSystem::Carburettor { idle_scatter + 0.7 } else { idle_scatter },
             idle_misfire: if fuel == FuelSystem::Carburettor { idle_misfire + 0.004 } else { idle_misfire },
-            phaser: !c.variable_valve.is_empty() || c.valve_lift == "phasing",
-            two_stage: c.valve_lift == "two-stage",
+            phaser: c.has_phaser(),
+            two_lobes: c.switched_sides() != (false, false),
             lift_throttled,
         }
     }

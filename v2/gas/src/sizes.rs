@@ -110,11 +110,13 @@ impl Sizes {
         let r1 = c.exhaust_radius_m.clamp(0.20 * bore, if turbo { 0.20 } else { 0.27 } * bore);
         let primary_area = pi * r1 * r1;
         let race = c.straight_cut || c.cam_profile == "race" || c.redline_rpm >= 8500.0;
-        let equality = if c.header_equality >= 0.0 {
+        let equality = if c.header_equal >= 0.0 {
+            c.header_equal.min(1.0)
+        } else if c.header_equality >= 0.0 {
             c.header_equality.min(1.0)
         } else if race {
             0.9
-        } else if c.header_type == "log" {
+        } else if c.header() == "log" {
             0.0
         } else {
             0.35
@@ -122,7 +124,8 @@ impl Sizes {
         let collectors = collectors(rig);
         let per = collectors.iter().map(|k| k.len()).max().unwrap_or(1);
         // what a cast / integrated manifold leaves of the nominal runner
-        let short = if c.integrated_manifold {
+        let in_head = c.in_head_manifold();
+        let short = if in_head {
             0.25
         } else if c.hot_v {
             0.65
@@ -133,10 +136,10 @@ impl Sizes {
         // from the head: runners of 0.15-0.25 m, about two bores.  Longer ones
         // are tubular race headers (equality given), or a boxer's, whose cfg
         // says how unequal they are.
-        let cast = turbo && !race && !c.integrated_manifold && equality < 0.5 && c.header_unequal_m == 0.0;
+        let cast = turbo && !race && !in_head && equality < 0.5 && c.header_unequal_m == 0.0;
         let longest = if cast { 2.2 * bore } else { f64::MAX };
         let nominal = (c.exhaust_primary_m * short).min(longest).max(0.08);
-        let header = match c.header_type.as_str() {
+        let header = match c.header() {
             "log" => Header::Log,
             "4-1" => Header::Single,
             "4-2-1" | "tri-y" => Header::Stepped,
@@ -190,13 +193,20 @@ impl Sizes {
         }
         // port in the head
         for l in primary.iter_mut() {
-            *l += if c.integrated_manifold { 0.4 } else { 0.9 } * bore;
+            *l += if in_head { 0.4 } else { 0.9 } * bore;
         }
-        // The cfg's older way to say it: a delay in crank degrees.  Read at
-        // 85 % of redline it agrees with the cars that carry both numbers
-        // (28 deg = 0.43 m against 0.45 m given).
+        // One bank longer than the other: only where somebody measured it, as a
+        // length (above) or as crank degrees, read at 85 % of redline (28 deg
+        // = 0.43 m, against 0.45 m given for the same boxer).
+        //
+        // An engine without a figure gets none here.  Its banks still differ,
+        // by what packaging leaves: runner by runner along the engine (above),
+        // and 4 % of the front pipe, 2-4 cm (exhaust.rs).  Builders route both
+        // sides alike, because more costs scavenging on one bank; those that
+        // do not (a boxer with one turbo at the side) are known for it.  What
+        // makes a cross-plane V8 uneven is its crank, not its headers.
         let unequal_run = if c.header_unequal_m == 0.0 && collectors.len() == 2 {
-            640.0 * c.header_unequal_deg.max(0.0) / (6.0 * 0.85 * c.redline_rpm)
+            640.0 * c.header_unequal_phys_deg.max(0.0) / (6.0 * 0.85 * c.redline_rpm)
         } else {
             0.0
         };

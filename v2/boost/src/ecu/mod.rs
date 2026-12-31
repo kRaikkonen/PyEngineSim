@@ -47,7 +47,11 @@ pub struct Ecu {
     fast_burn: f64,
     knock: f64,
     p_rated: f64,
-    vtec: f64,
+    switch_rpm: f64,
+    /// plenum pressure re ambient that asks for the big lobes
+    switch_load: f64,
+    by_load: bool,
+    one_cam: bool,
     flap_rpm: f64,
 
     /// air an idling cycle is to get, per rpm (kg/s)
@@ -114,7 +118,12 @@ impl Ecu {
             // the end gas before it can knock; high compression knocks sooner
             knock: if c.prechamber_ignition { 0.0 } else { 7.0 + 0.8 * (cr - 9.5).clamp(-2.0, 4.0) },
             p_rated: P_ATM + c.boost_bar.max(0.0) * 1e5,
-            vtec: if c.vtec_rpm > 0.0 { c.vtec_rpm } else { 0.62 * c.redline_rpm },
+            switch_rpm: c.switch_rpm(),
+            // Honda: not at a small throttle, where the big lobes only burn
+            // fuel.  Without a figure 0.55 (estimate, 0.4-0.8)
+            switch_load: if c.cam_switch_load > 0.0 { c.cam_switch_load } else { 0.55 },
+            by_load: c.switched_by_load(),
+            one_cam: c.one_cam(),
             flap_rpm: c.muffler_valve_rpm,
             idle_flow: ch.idle_fill * 1.185 * rig.swept_total() / 120.0,
             p_slow: Glide::new(P_ATM, 0.12, sr),
@@ -127,9 +136,13 @@ impl Ecu {
             roll: 1.0,
             plate: Glide::new(0.63 * ch.idle_fill * idle / c.redline_rpm, if ch.by_wire { 0.030 } else { 0.012 }, sr),
             vvt: Glide::new(0.0, 0.10, sr),
-            // the lock pin moves within one or two cam turns; an eccentric
-            // shaft goes from least to full lift in ~0.3 s
-            cam: Glide::new(0.0, if ch.two_stage { 0.018 } else { 0.10 }, sr),
+            // Two lobes: the oil pressure behind the lock pins (or the current
+            // in a cam piece's actuator), which passes the pins' springs 12 ms
+            // after the valve opens; each cylinder's pin then goes in or out
+            // whole when its valves are next shut (gas, cams.rs): one to two
+            // turns of the cams in all.  An eccentric shaft goes from least to
+            // full lift in ~0.3 s.
+            cam: Glide::new(0.0, if ch.two_lobes { 0.018 } else { 0.10 }, sr),
             on_high_cam: false,
             flap: Glide::new(if ch.flap { 0.0 } else { 1.0 }, 0.12, sr),
             flap_hold: 0.0,
@@ -210,15 +223,30 @@ impl Ecu {
 
         // --- cams and flap --------------------------------------------------------
         if self.ch.phaser {
-            // overlap: internal exhaust recirculation at part load, scavenging
-            // at low-speed full load; parked for a clean idle, eased off up top
-            let want = smooth(1.3 * self.idle, 2.2 * self.idle, rpm) * (0.45 + 0.55 * load.min(1.0)) * (1.0 - 0.6 * smooth(0.60, 0.95, x));
+            // As carmakers describe their maps (Toyota on VVT-i): parked at
+            // idle; next to no overlap at light load, where it would only
+            // smother the fire; more at medium load, for the burnt gas and the
+            // smaller pumping loss; at full load the intake shuts early at low
+            // and medium speed and late at high speed (cfg.rs has the line).
+            // One cam in the block turns late at medium load for the same
+            // reasons (estimate, 10-30 deg), and is home for the rest.
+            let full = Cfg::phaser_at_full_load(self.one_cam, x);
+            let some = 0.10 + 0.40 * smooth(0.35, 0.70, load);
+            let part = if self.one_cam { some } else { some * full / 0.80 };
+            let want = smooth(1.3 * self.idle, 2.2 * self.idle, rpm) * (part + (full - part) * smooth(0.70, 0.95, load));
             bus.ecu.vvt = self.vvt.to(want) as f32;
         }
-        if self.ch.two_stage {
-            // needs oil pressure and a reason: load; 3 % hysteresis
-            let back = if self.on_high_cam { 0.97 } else { 1.0 };
-            self.on_high_cam = rpm > back * self.vtec && load > if self.on_high_cam { 0.35 } else { 0.55 };
+        if self.ch.two_lobes {
+            // 3 % hysteresis in speed (200 rpm at 6000), a third in load
+            let (speed, less) = if self.on_high_cam { (0.97, 0.64) } else { (1.0, 1.0) };
+            let loaded = load > less * self.switch_load;
+            self.on_high_cam = if self.by_load {
+                // economy lobes: for part load only, and only while there is
+                // time to breathe through them (estimate, 0.5-0.7)
+                loaded || (x > 0.6 * speed && load > less * 0.5)
+            } else {
+                rpm > speed * self.switch_rpm && loaded
+            };
             bus.ecu.high_cam = self.cam.to(self.on_high_cam as u8 as f64) as f32;
         } else if self.ch.lift_throttled {
             // full lift is only worth its friction near full load

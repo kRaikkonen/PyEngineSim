@@ -41,6 +41,7 @@ dist_onefile/
 # Buildozer / Android
 .buildozer/
 bin/
+!v2/voice/src/bin/
 
 # local WSL/Android build helper + diagnostic scripts (machine-specific paths)
 android_*.sh

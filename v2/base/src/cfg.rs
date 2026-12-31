@@ -3,8 +3,14 @@
 //! Only HARDWARE is read.  The cfg also carries numbers that were fitted for
 //! the old synthesiser -- `exhaust_tone`, `heat_release_k`, `order_profile`,
 //! `mouth_formant`, `itb_flow*`, `trumpet_paths`, `phys_voice`, `gear_grain`,
-//! `header_unequal_phys_deg`, `turbo_lag`, `ve_*`, `torque_scale` -- and V2
+//! `header_unequal_deg`, `turbo_lag`, `ve_*`, `torque_scale` -- and V2
 //! does not look at them: a car sounds like itself through its hardware.
+//!
+//! The other way round, `cam_*`, `header_layout` and `header_equal` are read
+//! by V2 alone.  They say what the valve gear and the headers really are where
+//! the older `variable_valve`, `valve_lift` and `header_type` are only labels
+//! (and sometimes wrong ones); sources stand beside the numbers in
+//! engine_sim/presets.py, `_VALVE_GEAR` and `_HEADERS`.  Not given = a rule.
 
 use crate::json::Json;
 
@@ -84,7 +90,15 @@ cfg! {
         turbo_full_rpm = 0.0, seq_rpm_on = 0.0, seq_rpm_full = 0.0, turbo_size = 1.0,
         turbo_d2_mm = 0.0, charge_air_l = 0.0, pod_pipe_m = 0.0,
         hybrid_kw = 0.0, hybrid_base_rpm = 2200.0, mgu_whine = 0.0, upshift_rpm = 0.0,
-        header_unequal_deg = 0.0, header_unequal_m = 0.0, header_equality = -1.0,
+        header_unequal_phys_deg = -1.0, header_unequal_m = 0.0, header_equality = -1.0,
+        header_equal = -1.0,
+        cam_in_phase_deg = -1.0, cam_ex_phase_deg = -1.0,
+        cam_in_lift_mm = 0.0, cam_ex_lift_mm = 0.0,
+        cam_in_dur_deg = 0.0, cam_ex_dur_deg = 0.0,
+        cam_in_centre_deg = 0.0, cam_ex_centre_deg = 0.0,
+        cam_in_low_lift_mm = 0.0, cam_ex_low_lift_mm = 0.0,
+        cam_in_low_dur_deg = 0.0, cam_ex_low_dur_deg = 0.0,
+        cam_switch_rpm = 0.0, cam_switch_load = 0.0,
         valves_per_cyl = 4.0, throttle_bore_mm = 0.0, vtec_rpm = 0.0,
         wall_thickness_mm = 0.0, cat_cells_cpsi = 400.0, intake_runner_m = 0.3,
     }
@@ -99,7 +113,7 @@ cfg! {
         gearbox_type = "dct", muffler_type = "reflective", wastegate = "internal",
         induction = "na", induction_subtype = "", turbo_layout = "", bov = "",
         intake_filter = "airbox", exhaust_grouping = "bank", engine_layout = "front",
-        header_type = "auto", valvetrain = "dohc", variable_valve = "", injection = "port",
+        header_type = "auto", header_layout = "", cam_switch = "", valvetrain = "dohc", variable_valve = "", injection = "port",
         valve_lift = "fixed", cam_profile = "stock", crank_plane = "",
         wall_material = "steel", block_material = "aluminium", piston_material = "aluminium",
     }
@@ -132,5 +146,109 @@ impl Cfg {
     }
     pub fn is_supercharged(&self) -> bool {
         self.induction == "roots" || self.induction == "centrifugal"
+    }
+    /// Which sides change lobes: (exhaust, intake).
+    pub fn switched_sides(&self) -> (bool, bool) {
+        match self.cam_switch.as_str() {
+            "none" => (false, false),
+            "ex" => (true, false),
+            "in" => (false, true),
+            "both" => (true, true),
+            // Only the old label is there.  Blown engines switch the exhaust,
+            // to keep one cylinder's blow-down out of the next one's overlap
+            // (Honda K20C1, Audi EA855 evo, AMG M139); others both sides.
+            _ if self.valve_lift == "two-stage" => (true, !self.is_turbo()),
+            _ => (false, false),
+        }
+    }
+    /// The two lobes are an economy one and a full one, chosen by load; not a
+    /// low-speed one and a high-speed one.
+    pub fn switched_by_load(&self) -> bool {
+        self.cam_switch_load > 0.0 && self.cam_switch_rpm <= 0.0
+    }
+    /// Speed at which the big lobe takes over.
+    pub fn switch_rpm(&self) -> f64 {
+        if self.cam_switch_rpm > 0.0 {
+            self.cam_switch_rpm
+        } else if self.vtec_rpm > 0.0 {
+            self.vtec_rpm
+        } else if self.is_turbo() {
+            // 3800 of 7000 on the one boosted engine with a published figure
+            0.55 * self.redline_rpm
+        } else {
+            // 5800 / 8000 (C30A), 6100 / 8400 (B16B), 6000 / 8000 (K20A)
+            0.73 * self.redline_rpm
+        }
+    }
+    /// Range of the cam phasers, crank degrees: (exhaust, intake).  A label
+    /// that only names a lift switch (VTEC) is not a phaser.
+    pub fn phaser_range(&self) -> (f64, f64) {
+        let named = self.valve_lift == "phasing" || !matches!(self.variable_valve.as_str(), "" | "VTEC" | "MIVEC");
+        // Without a figure: 40 deg of authority on the intake and 20 on the
+        // exhaust (40-60 and 20-50 published).
+        let of = |given: f64, rule: f64| if given >= 0.0 { given.min(80.0) } else if named { rule } else { 0.0 };
+        (of(self.cam_ex_phase_deg, 20.0), of(self.cam_in_phase_deg, 40.0))
+    }
+    /// One cam in the block works both sides: a phaser turns them together and
+    /// cannot change the overlap.  It can only shift all of it, and it is
+    /// shifted late from where it idles.
+    pub fn one_cam(&self) -> bool {
+        self.valvetrain == "ohv"
+    }
+    /// The phaser demand at full load, 0..1 of the travel, `x` = speed re
+    /// redline.  Where the gas model makes its best torque: with a cam a side,
+    /// 0.8 up to 0.55 of redline and 0.25 at redline (seven engines, gas
+    /// example `cams`); with one cam, home, and 10 of 40 deg late at redline.
+    pub fn phaser_at_full_load(one_cam: bool, x: f64) -> f64 {
+        let t = ((x - 0.55) / 0.45).clamp(0.0, 1.0);
+        let up = t * t * (3.0 - 2.0 * t);
+        if one_cam { 0.25 * up } else { 0.80 - 0.55 * up }
+    }
+    pub fn has_phaser(&self) -> bool {
+        let (ex, inl) = self.phaser_range();
+        ex + inl > 0.0
+    }
+    /// Header as built: "4-1", "4-2-1", "log", "integrated" or "auto".
+    pub fn header(&self) -> &str {
+        if self.header_layout.is_empty() { &self.header_type } else { &self.header_layout }
+    }
+    pub fn in_head_manifold(&self) -> bool {
+        self.header_layout == "integrated" || (self.header_layout.is_empty() && self.integrated_manifold)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::testkit;
+
+    #[test]
+    fn valve_gear_without_figures_goes_by_the_old_labels() {
+        let mut c = Cfg::from_fleet(&testkit::fleet(), "a3").unwrap();
+        (c.cam_switch, c.valve_lift, c.variable_valve) = (String::new(), "two-stage".into(), "VTEC".into());
+        (c.cam_in_phase_deg, c.cam_ex_phase_deg, c.cam_switch_rpm, c.vtec_rpm) = (-1.0, -1.0, 0.0, 0.0);
+        assert_eq!(c.switched_sides(), (true, false), "a boosted engine");
+        assert!(!c.has_phaser());
+        c.induction = "na".into();
+        assert_eq!(c.switched_sides(), (true, true));
+        assert_eq!(c.switch_rpm(), 0.73 * c.redline_rpm);
+        c.vtec_rpm = 5000.0;
+        assert_eq!(c.switch_rpm(), 5000.0);
+        c.cam_switch_rpm = 5500.0;
+        assert_eq!(c.switch_rpm(), 5500.0);
+        c.valve_lift = "phasing".into();
+        assert_eq!(c.phaser_range(), (20.0, 40.0));
+        c.cam_ex_phase_deg = 0.0;
+        assert_eq!(c.phaser_range(), (0.0, 40.0));
+        assert_eq!(c.switched_sides(), (false, false));
+    }
+
+    #[test]
+    fn a_header_goes_by_its_new_field_first() {
+        let mut c = Cfg::from_fleet(&testkit::fleet(), "a3").unwrap();
+        (c.header_type, c.header_layout, c.integrated_manifold) = ("log".into(), String::new(), true);
+        assert_eq!((c.header(), c.in_head_manifold()), ("log", true));
+        c.header_layout = "4-1".into();
+        assert_eq!((c.header(), c.in_head_manifold()), ("4-1", false));
     }
 }

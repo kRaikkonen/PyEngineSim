@@ -5,6 +5,7 @@
 use crate::line::{Line, LineSpec};
 use crate::thermo::{exp_fast, pow_fast};
 use crate::nodes::{Gate, Junction, Loss, Mouth, Waves};
+use crate::warmth::{c2_ref, T_REF};
 use v2_base::T_AMB;
 
 /// Where a line's gas comes from, for its temperature.
@@ -23,6 +24,9 @@ struct Heat {
     rated: f64,
     /// temperature of the wall (K)
     skin: f64,
+    /// a brick of fine channels: its heat capacity over that of the gas that
+    /// passes in a second at rated flow (s)
+    brick: Option<f64>,
     /// temperature factor at the entry (a turbine's work)
     drop: f64,
     out: f64,
@@ -39,6 +43,11 @@ pub struct Net {
     /// d(m)/dt of each mouth, this sample (kg/s^2)
     pub mouth_out: Vec<f64>,
     pub given: Vec<f64>,
+    /// temperature at which the heat flow out of each source is counted: the
+    /// valve's, where `given` is what the port leaves of it
+    pub source_t: Vec<f64>,
+    /// lines carry flow at `T_REF`, i.e. volume (see warmth.rs), not mass
+    by_volume: bool,
     /// compliances that follow a line's temperature: junction, volume, line
     caps: Vec<(usize, f64, usize)>,
     /// same for branches, isothermal (packing) or adiabatic (resonator)
@@ -57,6 +66,18 @@ const STANTON: f64 = 0.0045;
 /// steel headers run at 800-900 K behind 1100-1200 K gas; the rest of a road
 /// system sits under shields.  0.65-0.8.
 const SKIN: f64 = 0.75;
+
+/// Share of a pipe wall's exchange that goes on without any flow, re that at
+/// rated flow: what it radiates and gives to the air outside (60-120 W/m^2/K at
+/// 700-900 K) against what the gas brings (200-500).  0.15-0.4.
+const STILL: f64 = 0.25;
+
+/// Temperature the packing's resistance is given for (K).
+pub const T_WOOL: f64 = 700.0;
+
+/// A catalyst at the start (K): a car that has been driven, not one from
+/// the cold.  650-950.
+const T_BRICK: f64 = 800.0;
 
 pub fn c2(t: f64) -> f64 {
     crate::thermo::gamma(t) * crate::thermo::R_GAS * t
@@ -82,6 +103,8 @@ impl Net {
             mouths: Vec::new(),
             mouth_out: Vec::new(),
             given: vec![t0; given],
+            source_t: vec![t0; given],
+            by_volume: false,
             caps: Vec::new(),
             branches: Vec::new(),
             sr,
@@ -89,16 +112,36 @@ impl Net {
         }
     }
 
+    /// Before any line is made: count flow at `T_REF`.
+    pub fn by_volume(mut self) -> Net {
+        self.by_volume = true;
+        self
+    }
+    /// What a volume has to be divided by to give its compliance.
+    fn stiff(&self, t: f64) -> f64 {
+        if self.by_volume { c2_ref(t) } else { c2(t) }
+    }
+
     pub fn line(&mut self, spec: &LineSpec, feed: Feed, rated: f64) -> usize {
-        let l = Line::new(spec, self.sr);
+        let mut l = Line::new(spec, self.sr);
+        if self.by_volume {
+            l.warm = Some([spec.t0; 2]);
+            l.control(1.0);
+            l.control(1.0);
+        }
         let d = 2.0 * (spec.area / std::f64::consts::PI).sqrt();
-        self.heat.push(Heat { feed, ntu: 4.0 * STANTON * spec.length / d, rated, skin: spec.t0, drop: 1.0, out: spec.t0 });
+        self.heat.push(Heat { feed, ntu: 4.0 * STANTON * spec.length / d, rated, skin: spec.t0, brick: None, drop: 1.0, out: spec.t0 });
         self.waves.inc.extend([0.0; 2]);
         self.waves.out.extend([0.0; 2]);
         self.waves.y.extend([l.y.v; 2]);
         self.waves.z.extend([1.0 / l.y.v; 2]);
         self.lines.push(l);
         self.lines.len() - 1
+    }
+    /// A catalyst or filter: `store` as in `Heat::brick`, `ntu` at rated flow.
+    pub fn brick(&mut self, line: usize, store: f64, ntu: f64) {
+        let h = &mut self.heat[line];
+        (h.brick, h.ntu, h.skin) = (Some(store), ntu, T_BRICK);
     }
     pub fn turbine_drop(&mut self, line: usize, ratio: f64) {
         self.heat[line].drop = ratio;
@@ -107,9 +150,18 @@ impl Net {
         self.heat[line].out
     }
 
+    /// Temperature of a line's wall.
+    pub fn wall(&self, line: usize) -> f64 {
+        self.heat[line].skin
+    }
+    /// The line the gas of `line` goes on into (the first, if several), if any.
+    pub fn behind(&self, line: usize) -> Option<usize> {
+        self.heat.iter().position(|h| matches!(&h.feed, Feed::Lines(v) if v.contains(&line)))
+    }
+
     /// A junction with a volume (m^3) that breathes at `line`'s temperature.
     pub fn junction(&mut self, ends: Vec<usize>, volume: f64, line: usize) -> usize {
-        let j = Junction::new(ends, volume / c2(self.lines[line].t), self.sr);
+        let j = Junction::new(ends, volume / self.stiff(self.lines[line].t), self.sr);
         self.junctions.push(j);
         self.caps.push((self.junctions.len() - 1, volume, line));
         self.junctions.len() - 1
@@ -178,7 +230,6 @@ impl Net {
     pub fn control(&mut self, n: f64) {
         // the gas in a line is replaced within 0.1 s; its wall takes seconds
         let k = 1.0 - (-n / self.sr / 0.1).exp();
-        let ks = 1.0 - (-n / self.sr / self.lag).exp();
         for i in 0..self.lines.len() {
             let t_in = match &self.heat[i].feed {
                 Feed::Given(g) => self.given[*g],
@@ -196,47 +247,89 @@ impl Net {
             let m = self.lines[i].mean_flow().abs() / self.heat[i].rated;
             // turbulent transfer falls slower than the flow does: St ~ Re^-0.2
             let h = &mut self.heat[i];
-            let t_out = h.skin + (t_in - h.skin) * exp_fast(-h.ntu * pow_fast(m.max(1e-3), -0.2));
+            // (in a brick's channels it is laminar and does not fall at all)
+            let ntu = h.ntu * if h.brick.is_some() { 1.0 / m.max(1e-3) } else { pow_fast(m.max(1e-3), -0.2) };
+            let t_out = h.skin + (t_in - h.skin) * exp_fast(-ntu.min(30.0));
             let mean = (0.5 * (t_in + t_out)).clamp(240.0, 1600.0);
             // Lines are listed in the order the gas passes them, so a change
             // of temperature runs through the whole system in one pass.
             h.out = t_out;
             // Glowing or not, a wall under a car gives off as much as it takes
             // in at about two thirds of the gas's excess, less with little flow.
-            let steady = T_AMB + (mean - T_AMB) * SKIN * m.min(1.0).sqrt();
-            h.skin += ks * (steady - h.skin);
+            if let Some(store) = h.brick {
+                // It gives to the gas what it has, and loses little to the
+                // outside: after a lift the gas behind it stays hot for as
+                // long as it takes to blow a kilogram of ceramic cool.
+                h.skin += (t_in - t_out) * m * n / (self.sr * store);
+            } else {
+                let steady = T_AMB + (mean - T_AMB) * SKIN * m.min(1.0).sqrt();
+                // `lag` at rated flow; a wall cools three times slower than it
+                // was heated once the gas hardly moves
+                let rate = STILL + (1.0 - STILL) * pow_fast(m.clamp(1e-3, 2.0), 0.8);
+                h.skin += (1.0 - exp_fast(-n * rate / (self.sr * self.lag))) * (steady - h.skin);
+            }
             let l = &mut self.lines[i];
             l.t += k * (mean - l.t);
+            if let Some(w) = &mut l.warm {
+                // (the first line of all also stands for the port's cooling)
+                let enters = match h.feed {
+                    Feed::Given(g) => self.source_t[g],
+                    _ => t_in,
+                };
+                w[0] += k * (enters.clamp(240.0, 2500.0) - w[0]);
+                w[1] += k * (t_out.clamp(240.0, 1600.0) - w[1]);
+            }
             l.control(n);
         }
         for (j, v, l) in &self.caps {
-            self.junctions[*j].cap.aim(v / c2(self.lines[*l].t), n);
+            let x = v / self.stiff(self.lines[*l].t);
+            self.junctions[*j].cap.aim(x, n);
         }
         for (j, v, l) in &self.branches {
+            let x = v / self.stiff(self.lines[*l].t);
             if let Some(b) = &mut self.junctions[*j].branch {
-                b.c.aim(v / c2(self.lines[*l].t), n);
+                b.c.aim(x, n);
+                b.heavy.aim(self.lines[*l].heavy(), n);
+                if b.l == 0.0 {
+                    // wool: the hotter, the more viscous the gas in it
+                    b.thick.aim(pow_fast(self.lines[*l].t / T_WOOL, 0.7), n);
+                }
             }
         }
         let lines = &self.lines;
         for j in &mut self.junctions {
-            j.control(|e| (lines[e / 2].rho(), lines[e / 2].area), n);
+            for a in &mut j.ends {
+                a.heavy = lines[a.end / 2].heavy();
+            }
+            j.control(|e| (lines[e / 2].rho() / lines[e / 2].heavy(), lines[e / 2].area), n);
         }
         for s in &mut self.losses {
             // the denser side decides nothing much: use the upstream line
             let l = if s.m >= 0.0 { s.a } else { s.b } / 2;
-            let rho = self.lines[l].rho();
-            s.control(rho, self.sr, n);
+            s.heavy = self.lines[l].heavy();
+            s.control(self.lines[l].rho() / s.heavy, self.sr, n);
         }
         for g in &mut self.gates {
             if let Some(e) = g.a {
-                g.t[0] = self.lines[e / 2].t;
-                g.slow = 1.0 / c2(g.t[0]).sqrt();
+                let l = &self.lines[e / 2];
+                g.t[0] = l.t;
+                g.heavy = l.heavy();
+                g.slow = 1.0 / (c2(l.t).sqrt() * g.heavy);
             }
             g.t[1] = self.lines[g.b / 2].t;
+            if self.by_volume {
+                // a nozzle passes m ~ p / sqrt(T): m T / T_REF ~ p sqrt(T) / T_REF
+                g.t = g.t.map(|t| T_REF * T_REF / t);
+                // (following as the gas in the lines does: the turbine's own is
+                // worked out once per update and jumps)
+                let w = g.work.v;
+                g.work.aim(w + k * (self.heat[g.b / 2].drop - w), n);
+            }
         }
         for m in &mut self.mouths {
-            let rho = self.lines[m.end / 2].rho();
-            m.control(rho, n);
+            let l = &self.lines[m.end / 2];
+            m.heavy = l.heavy();
+            m.control(l.rho() / m.heavy, n);
         }
     }
 }

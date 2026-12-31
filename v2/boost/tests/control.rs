@@ -205,3 +205,55 @@ fn characters_of_the_fleet() {
     assert!(of("lfax").flap && of("4").flap && !of("f355").flap && !of("7").flap);
     assert!(!of("930").by_wire && of("rs3").by_wire);
 }
+
+#[test]
+fn big_lobes_come_with_speed_and_load_and_go_with_a_margin() {
+    for (key, up) in [("ek9", 6100.0), ("ep3", 6000.0), ("nsx", 5800.0), ("rs3", 3800.0)] {
+        let mut c = car(key, SR);
+        let high = |c: &mut Car, rpm: f64, pedal: f64| {
+            c.hold(rpm, pedal, 1.0);
+            c.bus.ecu.high_cam > 0.5
+        };
+        assert!(!high(&mut c, up - 60.0, 1.0), "{key} too early");
+        assert!(high(&mut c, up + 60.0, 1.0), "{key} not at {up}");
+        assert!(high(&mut c, 0.98 * up, 1.0), "{key}: hunts at its threshold");
+        assert!(!high(&mut c, 0.95 * up, 1.0), "{key}: stays");
+        assert!(!high(&mut c, 1.1 * up, 0.05), "{key}: on a shut plate");
+    }
+}
+
+#[test]
+fn economy_lobes_go_by_load() {
+    for key in ["rs5", "gt2rs"] {
+        let mut c = car(key, SR);
+        let rpm = 0.35 * c.cfg.redline_rpm;
+        c.hold(rpm, 0.08, 2.0);
+        assert!(c.bus.ecu.high_cam < 0.1, "{key}: cruising on the big lobe");
+        c.hold(rpm, 1.0, 1.5);
+        assert!(c.bus.ecu.high_cam > 0.9, "{key}: full load on the small lobe");
+    }
+}
+
+#[test]
+fn phasers_follow_the_published_map() {
+    for key in ["gt3", "aven", "2jzst", "2"] {
+        let mut c = car(key, SR);
+        let (idle, red) = (c.cfg.idle_rpm, c.cfg.redline_rpm);
+        let mut at = |rpm: f64, pedal: f64| {
+            c.hold(rpm, pedal, 2.0);
+            c.bus.ecu.vvt
+        };
+        let (rest, light) = (at(idle, 0.0), at(0.45 * red, 0.03));
+        let (low, top) = (at(0.45 * red, 1.0), at(red, 1.0));
+        assert!(rest < 0.03, "{key}: overlap at idle {rest}");
+        assert!(light < 0.35, "{key}: at light load {light}");
+        assert!(low > 0.7, "{key}: at full load {low}");
+        assert!((0.15..0.4).contains(&top), "{key}: at redline {top}");
+    }
+    // nothing there to turn
+    for key in ["1", "ek9", "nsx"] {
+        let mut c = car(key, SR);
+        c.hold(4000.0, 1.0, 1.0);
+        assert_eq!(c.bus.ecu.vvt, 0.0, "{key}");
+    }
+}

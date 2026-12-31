@@ -6,7 +6,7 @@
 use v2_base::{Cfg, Kind, Rig};
 
 /// One valve's motion over the cycle.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Event {
     /// lobe centre and half duration, seat to seat
     pub centre: f64,
@@ -28,7 +28,7 @@ impl Event {
     }
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Timing {
     pub ex: Event,
     pub inl: Event,
@@ -63,6 +63,27 @@ impl Shape {
                 s * s * (3.0 - 2.0 * s)
             }
         }
+    }
+
+    /// Half of the event during which the lift is above `share` of its peak,
+    /// re the half duration seat to seat.
+    fn reach(self, share: f64) -> f64 {
+        let (mut lo, mut hi) = (0.0, 1.0);
+        for _ in 0..40 {
+            let x = 0.5 * (lo + hi);
+            if self.at(x) > share {
+                lo = x;
+            } else {
+                hi = x;
+            }
+        }
+        lo
+    }
+
+    /// Seat to seat duration of a lobe whose duration was measured at 1 mm of
+    /// valve lift, as cam cards of overhead cams are.
+    fn seat_to_seat(self, at_1mm: f64, lift_mm: f64) -> f64 {
+        at_1mm / self.reach(1.0 / lift_mm.max(1.5))
     }
 }
 
@@ -99,22 +120,37 @@ impl Valves {
     }
 }
 
+/// What the valve gear can do besides opening the valves.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Gear {
+    Plain,
+    /// a pin (or a shifted cam piece) puts one of two lobes to work
+    TwoLobes,
+    /// an eccentric between cam and valve sets any lift between two
+    Continuous,
+}
+
 pub struct Valvetrain {
     pub shape: Shape,
     pub ex: Valves,
     pub inl: Valves,
-    /// cams at rest, and with full phasing demand
-    parked: Timing,
-    phased: Timing,
-    /// the small lobe of a two-stage cam, or the least lift of a continuous one
-    small: Option<Timing>,
+    gear: Gear,
+    /// timing with the phasers parked, on the big lobe and on the small one
+    /// (or at the least lift of a continuous drive)
+    big: Timing,
+    small: Timing,
+    /// how far full demand turns the cams (crank deg): exhaust, intake
+    travel: [f64; 2],
 }
 
-fn timing(ex_centre: f64, ex_dur: f64, in_centre: f64, in_dur: f64) -> Timing {
-    Timing {
-        ex: Event { centre: 360.0 - ex_centre, half: 0.5 * ex_dur, lift: 1.0 },
-        inl: Event { centre: 360.0 + in_centre, half: 0.5 * in_dur, lift: 1.0 },
-    }
+/// Peak lift, seat-to-seat duration and centre of one lobe, and whether
+/// somebody measured it.
+#[derive(Clone, Copy)]
+struct Lobe {
+    lift_mm: f64,
+    dur: f64,
+    centre: f64,
+    known: bool,
 }
 
 impl Valvetrain {
@@ -132,27 +168,15 @@ impl Valvetrain {
             "race" => (105.0, 290.0, 104.0, 292.0, 0.35),
             _ => (113.0, 244.0, 111.0, 242.0, 0.28),
         };
+        let switched: [bool; 2] = c.switched_sides().into();
         // A road car has to idle clean enough for its catalyst: what the cfg
-        // calls hot or race is then a milder cam than a racing engine's.
-        let (e_d, i_d) = if c.has_cat && e_d > 250.0 { (e_d - 0.4 * (e_d - 244.0), i_d - 0.4 * (i_d - 242.0)) } else { (e_d, i_d) };
-        let (shape, extra) = match c.valvetrain.as_str() {
-            "ohv" => (Shape::Pushrod, 6.0),
-            _ => (Shape::Direct, 0.0),
-        };
-        let mut base = timing(e_c, e_d + extra, i_c, i_d + extra);
-        // The speed it idles at tells how much overlap its cams can have:
-        // what flows back from exhaust to plenum in one overlap goes with
-        // about overlap^2 (width x lift) over speed, and past half a cylinder
-        // of burnt gas nothing lights.  34 deg seat to seat at 900 rpm on a
-        // shut plate (big-cam road engines sit at 30-50), 80 at 3600.
-        // Only the overlap side of the lobes gives way.
-        let has_phaser = c.valve_lift == "phasing" || !c.variable_valve.is_empty();
-        let most = 34.0 * (c.idle_rpm.max(300.0) / 900.0).powf(0.6) + if has_phaser { 30.0 } else { 0.0 };
-        let excess = (base.ex.closes() - base.inl.opens() - most).max(0.0);
-        base.ex.half -= 0.25 * excess;
-        base.ex.centre -= 0.25 * excess;
-        base.inl.half -= 0.25 * excess;
-        base.inl.centre += 0.25 * excess;
+        // calls hot or race is then a milder cam than a racing engine's.  (Not
+        // a lobe that only works at speed: to be free of that is why there are
+        // two.)
+        let tame = |d: f64, stock: f64, free: bool| if c.has_cat && e_d > 250.0 && !free { d - 0.4 * (d - stock) } else { d };
+        let (e_d, i_d) = (tame(e_d, 244.0, switched[0]), tame(i_d, 242.0, switched[1]));
+        let in_block = c.one_cam();
+        let (shape, extra) = if in_block { (Shape::Pushrod, 6.0) } else { (Shape::Direct, 0.0) };
         // head diameters re bore: the usual packing in a pent-roof (4, 5) or
         // wedge / hemi (2, 3) chamber
         let (ni, di, ne, de) = match c.valves_per_cyl.round() as i32 {
@@ -161,40 +185,111 @@ impl Valvetrain {
             4 => (2.0, 0.39, 2.0, 0.33),
             _ => (3.0, 0.32, 2.0, 0.33),
         };
-        let inl = Valves::poppet(ni, di * bore, l_over_d * di * bore);
-        let ex = Valves::poppet(ne, de * bore, l_over_d * de * bore);
-
-        // Phasers: 40 deg of authority on the intake cam and 20 on the
-        // exhaust (typical 40-50 / 20-30).  Parked is the idle setting,
-        // least overlap; the lobe centres above are mid-travel, where the
-        // car makes its torque.
-        let (mut parked, mut phased) = (base, base);
-        if has_phaser {
-            parked.inl.centre += 20.0;
-            parked.ex.centre -= 10.0;
-            phased.inl.centre -= 20.0;
-            phased.ex.centre += 10.0;
-        }
-        let small = match c.valve_lift.as_str() {
-            // VTEC / AVS / VarioCam: the everyday lobe is a mild one
-            "two-stage" => {
-                let mut t = timing(107.0, 226.0 + extra, 111.0, 224.0 + extra);
-                t.inl.lift = 0.62;
-                t.ex.lift = 0.72;
-                Some(t)
+        // The working lobes: measured, or by grade.  Outermost index: 0
+        // exhaust, 1 intake.
+        let lobe = |lift: f64, dur: f64, centre: f64, rule: Lobe| {
+            let lift_mm = if lift > 0.0 { lift } else { rule.lift_mm };
+            Lobe {
+                lift_mm,
+                dur: if dur > 0.0 { shape.seat_to_seat(dur, lift_mm).clamp(120.0, 330.0) } else { rule.dur },
+                centre: if centre > 0.0 { centre } else { rule.centre },
+                known: dur > 0.0,
             }
-            // Valvetronic / MultiAir: the intake valve is the throttle
-            "continuous" => {
-                let mut t = base;
-                t.inl.centre -= 25.0;
-                // least lift 0.2-0.3 mm of 9.5-10
-                t.inl.lift = 0.03;
-                t.inl.half = 0.5 * 130.0;
-                Some(t)
-            }
-            _ => None,
         };
-        Valvetrain { shape, ex, inl, parked, phased, small }
+        let rule = |d: f64, dur: f64, centre: f64| Lobe { lift_mm: l_over_d * d * bore * 1e3, dur: dur + extra, centre, known: false };
+        let mut big = [
+            lobe(c.cam_ex_lift_mm, c.cam_ex_dur_deg, c.cam_ex_centre_deg, rule(de, e_d, e_c)),
+            lobe(c.cam_in_lift_mm, c.cam_in_dur_deg, c.cam_in_centre_deg, rule(di, i_d, i_c)),
+        ];
+
+        // The other lobes.
+        let mut small = big;
+        let gear = if switched[0] || switched[1] {
+            let by_load = c.switched_by_load();
+            let own = [
+                (c.cam_ex_low_lift_mm, c.cam_ex_low_dur_deg, c.cam_ex_centre_deg, 107.0),
+                (c.cam_in_low_lift_mm, c.cam_in_low_dur_deg, c.cam_in_centre_deg, 111.0),
+            ];
+            for k in 0..2 {
+                if switched[k] {
+                    let (lift, dur, centre, usual) = own[k];
+                    // Without figures.  Both sides: 0.70 (K20A) and 0.83 (C30A)
+                    // of the lift, 235-240 deg seat to seat (C30A).  Exhaust
+                    // alone: the same lift, 3/4 of the duration (EA855 evo).
+                    // By load: a short, low lobe that throttles by closing
+                    // early, 0.35-0.6 of the lift, 130-150 deg at 1 mm.
+                    let (part, dur0) = match (by_load, switched[1]) {
+                        (true, _) => (0.45, 170.0),
+                        (_, true) => (0.76, 236.0),
+                        _ => (1.0, 0.76 * big[0].dur),
+                    };
+                    // Two lobes for two speeds share their centre (C30A: within
+                    // 4 deg).  Otherwise the short one gives up one end only:
+                    // an economy lobe opens where the big one does and shuts
+                    // early; a short exhaust lobe opens very late, not to blow
+                    // into a neighbour's overlap, and shuts with the long one,
+                    // just after TDC (Audi on its 2.0 TFSI: 2 deg after).
+                    let mut l = lobe(lift, dur, centre, Lobe { lift_mm: part * big[k].lift_mm, dur: dur0 + extra, centre: usual, known: false });
+                    if by_load || !switched[1] {
+                        l.centre = big[k].centre - 0.5 * (big[k].dur - l.dur);
+                    }
+                    small[k] = l;
+                }
+            }
+            Gear::TwoLobes
+        } else if c.valve_lift == "continuous" {
+            Gear::Continuous
+        } else {
+            Gear::Plain
+        };
+
+        // --- phasers ----------------------------------------------------------
+        // Demand 0 is where they park for idle: intake late, exhaust early,
+        // least overlap.  The lobe centres above are mid-travel, where the car
+        // makes its torque.  One cam in the block carries both sides: they
+        // turn together, the overlap stays; it idles where its card says and
+        // turns late from there.
+        let (ex, inl) = c.phaser_range();
+        let travel = if in_block { [inl, inl] } else { [ex, -inl] };
+        let mid = if in_block { 0.0 } else { 0.5 };
+
+        // The speed it idles at tells how much overlap its cams can have:
+        // what flows back from exhaust to plenum in one overlap goes with
+        // about overlap^2 (width x lift) over speed, and past half a cylinder
+        // of burnt gas nothing lights.  34 deg seat to seat at 900 rpm on a
+        // shut plate (big-cam road engines sit at 30-50), 80 at 3600.
+        // Only the overlap side of the lobes gives way, on the lobe it idles
+        // on, and not where the lobe is known.
+        let most = 34.0 * (c.idle_rpm.max(300.0) / 900.0).powf(0.6) + if in_block { 0.0 } else { 0.5 * (ex + inl) };
+        let idles_on = if gear == Gear::TwoLobes { small } else { big };
+        let overlap = 0.5 * (idles_on[0].dur + idles_on[1].dur) - idles_on[0].centre - idles_on[1].centre;
+        let excess = (overlap - most).max(0.0);
+        for (k, mut l) in idles_on.into_iter().enumerate() {
+            if !l.known {
+                l.dur -= 0.5 * excess;
+                l.centre += 0.25 * excess;
+            }
+            small[k] = l;
+            // a side without a second lobe idles on the one it works with
+            if gear != Gear::TwoLobes || !switched[k] {
+                big[k] = l;
+            }
+        }
+
+        let place = |l: &[Lobe; 2]| Timing {
+            ex: Event { centre: 360.0 - l[0].centre - mid * travel[0], half: 0.5 * l[0].dur, lift: l[0].lift_mm / big[0].lift_mm },
+            inl: Event { centre: 360.0 + l[1].centre - mid * travel[1], half: 0.5 * l[1].dur, lift: l[1].lift_mm / big[1].lift_mm },
+        };
+        let (big_t, mut small_t) = (place(&big), place(&small));
+        if gear == Gear::Continuous {
+            // Valvetronic / MultiAir: the intake valve is the throttle.  Least
+            // lift 0.2-0.3 mm of 9.5-10 (0.18 of 9.9, BMW's N52)
+            small_t.inl.centre = 360.0 + big[1].centre - 25.0 - mid * travel[1];
+            small_t.inl.lift = 0.03;
+            small_t.inl.half = 0.5 * 130.0;
+        }
+        let head = |n: f64, d: f64, lift_mm: f64| Valves::poppet(n, d * bore, lift_mm * 1e-3);
+        Valvetrain { shape, ex: head(ne, de, big[0].lift_mm), inl: head(ni, di, big[1].lift_mm), gear, big: big_t, small: small_t, travel }
     }
 
     /// Port timing in shaft degrees of a 1080 deg cycle, x 2/3.  Street: the
@@ -217,26 +312,37 @@ impl Valvetrain {
             shape: Shape::Port,
             ex: Valves::slot(if race { 1.15e-3 } else { 9.5e-4 }),
             inl: Valves::slot(if race { 1.4e-3 } else { 1.35e-3 }),
-            parked: t,
-            phased: t,
-            small: None,
+            gear: Gear::Plain,
+            big: t,
+            small: t,
+            travel: [0.0; 2],
         }
     }
 
-    /// The cycle's timing for the ecu's demands (0..1 each).
+    /// The cycle's timing for the ecu's demands (0..1 each).  `high` of a
+    /// two-lobe gear is the oil pressure behind the pins: a pin is in or out,
+    /// there is no lobe in between.  It can only move while its valve is shut,
+    /// and each cylinder asks once a cycle, then: so the change runs through
+    /// the firing order within one turn of the cams.
     pub fn timing(&self, vvt: f64, high: f64) -> Timing {
-        let mix = |a: Timing, b: Timing, x: f64| Timing { ex: Event::mix(a.ex, b.ex, x), inl: Event::mix(a.inl, b.inl, x) };
-        let t = mix(self.parked, self.phased, vvt.clamp(0.0, 1.0));
-        match self.small {
-            None => t,
-            Some(s) => {
-                // the small lobe rides on the same phaser
-                let mut s = s;
-                s.inl.centre += t.inl.centre - 0.5 * (self.parked.inl.centre + self.phased.inl.centre);
-                s.ex.centre += t.ex.centre - 0.5 * (self.parked.ex.centre + self.phased.ex.centre);
-                mix(s, t, high.clamp(0.0, 1.0))
+        let mut t = match self.gear {
+            Gear::Plain => self.big,
+            Gear::TwoLobes => {
+                if high >= 0.5 {
+                    self.big
+                } else {
+                    self.small
+                }
             }
-        }
+            Gear::Continuous => {
+                let x = high.clamp(0.0, 1.0);
+                Timing { ex: self.big.ex, inl: Event::mix(self.small.inl, self.big.inl, x) }
+            }
+        };
+        let vvt = vvt.clamp(0.0, 1.0);
+        t.ex.centre += vvt * self.travel[0];
+        t.inl.centre += vvt * self.travel[1];
+        t
     }
 }
 
@@ -253,14 +359,89 @@ mod tests {
             let v = Valvetrain::new(&c, &Rig::new(&c));
             for (vvt, high) in [(0.0, 0.0), (1.0, 0.0), (0.0, 1.0), (1.0, 1.0)] {
                 let t = v.timing(vvt, high);
-                assert!((98.0..155.0).contains(&t.ex.opens()), "{key} EVO {}", t.ex.opens());
-                assert!((352.0..425.0).contains(&t.ex.closes()), "{key} EVC {}", t.ex.closes());
+                // (a long exhaust lobe is parked early; a short one that shuts
+                // with it opens about BDC, and later still when turned late)
+                let latest = if high < 0.5 && c.switched_sides() == (true, false) { 205.0 } else { 165.0 };
+                assert!((85.0..latest).contains(&t.ex.opens()), "{key} EVO {}", t.ex.opens());
+                assert!((325.0..425.0).contains(&t.ex.closes()), "{key} EVC {}", t.ex.closes());
                 assert!((290.0..410.0).contains(&t.inl.opens()), "{key} IVO {}", t.inl.opens());
                 // a throttling lobe is short and shuts long before BDC
-                let least = if c.valve_lift == "continuous" && high < 0.5 { 470.0 } else { 530.0 };
-                assert!((least..632.0).contains(&t.inl.closes()), "{key} IVC {}", t.inl.closes());
+                let least = if (c.valve_lift == "continuous" || c.switched_by_load()) && high < 0.5 { 470.0 } else { 530.0 };
+                assert!((least..640.0).contains(&t.inl.closes()), "{key} IVC {}", t.inl.closes());
             }
         }
+    }
+
+    fn train(key: &str) -> (Cfg, Valvetrain) {
+        let c = Cfg::from_fleet(&testkit::fleet(), key).unwrap();
+        let v = Valvetrain::new(&c, &Rig::new(&c));
+        (c, v)
+    }
+
+    /// Phases at which a lobe passes 1 mm of valve lift.
+    fn at_1mm(v: &Valvetrain, e: Event, lift_mm: f64) -> (f64, f64) {
+        let up: Vec<f64> = (0..72_000).map(|i| i as f64 * 0.01).filter(|d| e.lift * v.shape.at((d - e.centre).abs() / e.half) * lift_mm >= 1.0).collect();
+        (up[0], up[up.len() - 1])
+    }
+
+    #[test]
+    fn a_measured_cam_opens_where_its_card_says() {
+        // B16B, 1 mm: IN 18 BTDC / 45 ABDC, EX 45 BBDC / 10 ATDC (Honda)
+        let (_, v) = train("ek9");
+        let t = v.timing(0.0, 1.0);
+        let (i, e) = (at_1mm(&v, t.inl, 11.5), at_1mm(&v, t.ex, 10.5));
+        for (got, card) in [(i.0, 342.0), (i.1, 585.0), (e.0, 135.0), (e.1, 370.0)] {
+            assert!((got - card).abs() < 1.0, "{got} for {card}");
+        }
+        // C30A, 1 mm: IN 5 BTDC / 45 ABDC, EX 40 BBDC / 5 ATDC
+        let (_, v) = train("nsx");
+        let t = v.timing(0.0, 1.0);
+        let (i, e) = (at_1mm(&v, t.inl, 10.2), at_1mm(&v, t.ex, 9.0));
+        for (got, card) in [(i.0, 355.0), (i.1, 585.0), (e.0, 140.0), (e.1, 365.0)] {
+            assert!((got - card).abs() < 1.0, "{got} for {card}");
+        }
+    }
+
+    #[test]
+    fn a_pin_is_in_or_out() {
+        for key in ["ek9", "ep3", "nsx", "fk8", "rs3", "a45", "rs5", "gt2rs"] {
+            let (_, v) = train(key);
+            let (lo, hi) = (v.timing(0.5, 0.0), v.timing(0.5, 1.0));
+            assert!(lo != hi, "{key}: one lobe only");
+            for i in 0..=20 {
+                let t = v.timing(0.5, i as f64 / 20.0);
+                assert!(t == lo || t == hi, "{key}: a lobe that no cam has");
+            }
+        }
+    }
+
+    #[test]
+    fn only_the_side_that_has_two_lobes_changes() {
+        for (key, ex, inl) in [("rs3", true, false), ("fk8", true, false), ("a45", true, false), ("rs5", false, true), ("gt2rs", false, true), ("ek9", true, true)] {
+            let (_, v) = train(key);
+            let (lo, hi) = (v.timing(0.5, 0.0), v.timing(0.5, 1.0));
+            assert_eq!((lo.ex != hi.ex, lo.inl != hi.inl), (ex, inl), "{key}");
+        }
+        // wrong labels: no switch in these engines
+        for key in ["1", "gt3", "991rs", "997rs4", "918", "audiv8", "d8gto"] {
+            let (_, v) = train(key);
+            assert!(v.timing(0.5, 0.0) == v.timing(0.5, 1.0), "{key}");
+        }
+    }
+
+    #[test]
+    fn phasers_turn_each_cam_by_its_own_range() {
+        for (key, ex, inl) in [("ek9", 0.0, 0.0), ("1", 0.0, 0.0), ("ep3", 0.0, 50.0), ("2jzst", 0.0, 50.0), ("rs3", 42.0, 50.0), ("gt3", 30.0, 50.0)] {
+            let (_, v) = train(key);
+            let (park, full) = (v.timing(0.0, 1.0), v.timing(1.0, 1.0));
+            assert!((full.ex.centre - park.ex.centre - ex).abs() < 1e-9, "{key} exhaust");
+            assert!((park.inl.centre - full.inl.centre - inl).abs() < 1e-9, "{key} intake");
+        }
+        // one cam in the block: both turn together, the overlap stays
+        let (_, v) = train("8");
+        let of = |t: Timing| t.ex.closes() - t.inl.opens();
+        assert!((of(v.timing(0.0, 1.0)) - of(v.timing(1.0, 1.0))).abs() < 1e-9);
+        assert!(v.timing(1.0, 1.0).inl.centre > v.timing(0.0, 1.0).inl.centre + 30.0, "it turns late");
     }
 
     #[test]

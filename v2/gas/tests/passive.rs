@@ -4,8 +4,9 @@ use v2_base::dsp::Rng;
 use v2_base::{testkit, BoostOut, Cfg, Rig, P_ATM};
 use v2_gas::exhaust::Exhaust;
 use v2_gas::intake::Intake;
-use v2_gas::nodes::{Branch, Gate, Junction, Loss, Mouth, Waves};
+use v2_gas::nodes::{Branch, Gate, Junction, Loss, Mouth, Rim, Waves};
 use v2_gas::sizes::Sizes;
+use v2_gas::warmth::T_REF;
 use v2_gas::thermo::HOT;
 
 const SR: f64 = 48000.0;
@@ -101,8 +102,61 @@ fn nodes_with_memory() {
     }
 }
 
+/// Friction, bends and jets that lag behind the flow: over any stretch they
+/// have taken at least as much as they gave back.
+#[test]
+fn lagging_losses_never_drive() {
+    let mut rng = Rng::new(3);
+    for case in 0..90 {
+        let mut w = random(&mut rng, 3);
+        let k = 2.0 * rng.uniform();
+        let ks = 2.0 * rng.uniform();
+        let mut loss = Loss::new(0, 1, 0.0, k, 0.6 * k, 1e-3);
+        loss.ks = ks;
+        if case % 4 > 1 {
+            loss.rim = Some(Rim::new(1, 1e-3, 1e-2, SR));
+        }
+        let mut j = Junction::new(vec![0, 1, 2], 0.0, SR);
+        for a in &mut j.ends {
+            a.k = [k, 1.3 * k];
+            a.ks = ks;
+        }
+        let mut mouth = Mouth::new(0, 0.02 + 0.03 * rng.uniform(), SR);
+        let rho = 0.3 + 0.9 * rng.uniform();
+        // from a hiss to a slow heave, with and without a mean flow
+        let smooth = 10f64.powf(-3.0 * rng.uniform());
+        let mean = if case % 2 == 0 { 0.0 } else { 1e4 * rng.uniform() };
+        let mut x = [0.0; 3];
+        let (mut energy, mut scale) = (0.0, 0.0);
+        for i in 0..30000 {
+            if i % 128 == 0 {
+                loss.control(rho, SR, 128.0);
+                j.control(|_| (rho, 1e-3), 128.0);
+                mouth.control(rho, 128.0);
+            }
+            for e in 0..3 {
+                x[e] += smooth * (6e4 * (rng.uniform() - 0.5) / smooth.sqrt() - x[e]);
+                w.inc[e] = if i < 25000 { x[e] + if e == 0 { mean } else { 0.0 } } else { 0.0 };
+                w.out[e] = w.inc[e];
+            }
+            match case % 3 {
+                0 => loss.scatter(&mut w),
+                1 => j.scatter(&mut w),
+                _ => {
+                    mouth.scatter(&mut w);
+                }
+            }
+            energy += balance(&w).1;
+            scale += w.y.iter().zip(&w.inc).map(|(y, i)| y * i * i).sum::<f64>();
+            assert!(energy > -1e-6 * scale, "case {case} at {i}: {energy} of {scale}");
+        }
+    }
+}
+
 /// The whole exhaust and the whole intake of several cars: what is pushed in
-/// at the ports comes out at the mouths, and then there is silence.
+/// at the ports comes out at the mouths, and then there is silence.  The exhaust
+/// is weighed once its walls are warm, over whole rounds of the pushes: a pipe
+/// holds less gas hot than cold.
 #[test]
 fn whole_systems_conserve_mass() {
     let fleet = testkit::fleet();
@@ -115,6 +169,7 @@ fn whole_systems_conserve_mass() {
         boost.turbine_area = [6e-4; 4];
         let n = s.collectors.len();
         let t = vec![800.0; rig.ports];
+        ex.net.source_t.fill(800.0);
         // temperatures first: a duct that warms up breathes out
         for _ in 0..12000 {
             ex.control(&t, &boost, 1.0, 128.0);
@@ -123,26 +178,33 @@ fn whole_systems_conserve_mass() {
         let mut rng = Rng::new(5);
         let mut m = vec![0.0; rig.ports];
         let mut last: f64 = 0.0;
-        for i in 0..4 * 48000 {
+        let (stop, round) = (60 * 48000, 128 * 75);
+        let from = stop - 20 * round;
+        for i in 0..stop + 168000 {
             if i % 128 == 0 {
                 ex.control(&t, &boost, 1.0, 128.0);
             }
+            if i % round == 0 {
+                rng = Rng::new(5);
+            }
             if i % 400 == 0 {
                 for x in &mut m {
-                    *x = if i < 24000 { s.rated / rig.ports as f64 * (2.5 * rng.uniform() - 0.4) } else { 0.0 };
+                    *x = if i < stop { s.rated / rig.ports as f64 * (2.5 * rng.uniform() - 0.4) } else { 0.0 };
                 }
             }
             ex.net.arrive();
             ex.step(&m, &vec![0.0; n], &vec![0.0; n], &vec![[0.0; 2]; n], &boost);
             ex.net.depart();
-            given += m.iter().sum::<f64>() / SR;
-            left += ex.net.mouths.iter().map(|m| m.m).sum::<f64>() / SR;
+            // the exhaust counts at T_REF: at the valves the gas has 800 K, at
+            // the mouths what the walls have left it
+            if (from..stop).contains(&i) {
+                given += m.iter().sum::<f64>() * T_REF / 800.0 / SR;
+                left += ex.net.mouths.iter().map(|m| m.m * T_REF / ex.net.outlet_t(m.end / 2)).sum::<f64>() / SR;
+            }
             last = ex.net.mouths.iter().map(|m| m.m.abs()).fold(0.0, f64::max);
         }
         println!("{key:8} exhaust: in {given:.6} kg, out {left:.6} kg; mouth flow after 3.5 s {last:.1e} kg/s");
-        // (a delay that stretches while the flow is thrown about holds a
-        // little more or less: nothing in steady running)
-        assert!((left / given - 1.0).abs() < 0.02, "{key}: {given} in, {left} out");
+        assert!((left / given - 1.0).abs() < 0.01, "{key}: {given} in, {left} out");
         assert!(last < 2e-3 * s.rated, "{key} still moves: {last}");
 
         let mut inl = Intake::new(&cfg, &rig, &s, 1, SR);

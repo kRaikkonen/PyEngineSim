@@ -63,7 +63,8 @@ fn full_load_is_an_engine() {
             assert!((950.0..1650.0).contains(&p.r.t_port), "{key}: {} K", p.r.t_port);
             // turbines of petrol engines are built for up to 1050 C
             assert!((650.0..1300.0).contains(&p.b.bus.gas.t_coll[0]), "{key}: collector {} K", p.b.bus.gas.t_coll[0]);
-            assert!(p.r.port_peak < if turbo { 4.5 } else { 2.0 } * P_ATM, "{key}: port peak {}", p.r.port_peak);
+            // (blow-down right at the valve of a WRX, 1 bar of boost: 4.8 bar)
+            assert!(p.r.port_peak < if turbo { 5.0 } else { 2.0 } * P_ATM, "{key}: port peak {}", p.r.port_peak);
             assert!((45e5..230e5).contains(&p.r.gross_peak_p), "{key}: peak {}", p.r.gross_peak_p);
             torque.push(bar);
         }

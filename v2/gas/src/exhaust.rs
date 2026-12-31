@@ -3,10 +3,11 @@
 
 use crate::afterfire::Zone;
 use crate::line::LineSpec;
-use crate::net::{a, b, c2, Feed, Net};
-use crate::nodes::{Branch, Gate, Junction, Loss, Mouth, UNSTEADY};
+use crate::net::{a, b, Feed, Net};
+use crate::nodes::{Branch, Gate, Junction, Loss, Mouth, Rim, UNSTEADY};
 use crate::sizes::{port_cyl, BoxKind, Header, Silencer, Sizes};
-use crate::thermo::{Glide, LHV, R_GAS};
+use crate::thermo::{gamma, LHV, R_GAS};
+use crate::warmth::{c2_ref, T_REF};
 use v2_base::{BoostOut, Cfg, GasOut, Rig, P_ATM, T_AMB};
 
 use std::f64::consts::PI;
@@ -16,7 +17,7 @@ const T_START: f64 = 400.0;
 
 /// Flow resistance of the packing between perforated tube and shell, radial
 /// (Pa s/m, hot).  Glass or basalt wool of 100-150 kg/m^3 has 15-30 kPa s/m^2
-/// cold; 40 mm of it, at 700 K (viscosity x 1.8): 1100-2200.  Low end, and a
+/// cold; 40 mm of it, at 700 K (viscosity x 1.8, see net::T_WOOL): 1100-2200.  Low end, and a
 /// little under it for wool that has seen some service.
 const PACKING: f64 = 1000.0;
 const PACK_THICKNESS: f64 = 0.042;
@@ -28,12 +29,22 @@ const PACK_THICKNESS: f64 = 0.042;
 /// at full load, whose resistance is ten times higher, hardly notices.
 const GATE_MASS: f64 = 8.0;
 
+/// Wall loss re Kirchhoff's for a smooth pipe.  Measured on steel tubes it is
+/// 1.00-1.10 (Peters et al. 1993, Allam and Abom 2006): the sound's own wall
+/// layer, 0.1-0.3 mm in hot gas, is thicker than the roughness of a drawn or
+/// even a cast wall.  Welds and joints add a little: estimate, 1.0-1.2.  What
+/// the turbulent flow adds at low frequency is the nodes' friction.
+const DRAWN: f64 = 1.1;
+/// The one piece with the corrugated decoupler in it, 0.1-0.2 m of bellows in
+/// the front pipe: estimate, 1.4-2.5.
+const FLEX: f64 = 1.8;
+
 pub struct Exhaust {
     pub net: Net,
     /// line end each PORT's valves see
     pub port_end: Vec<usize>,
     /// per collector: the line that leads away from the merge, and its ports
-    lead: Vec<usize>,
+    pub lead: Vec<usize>,
     pub ports: Vec<Vec<usize>>,
     /// turbine gate of each collector
     turbine: Vec<Option<usize>>,
@@ -44,9 +55,7 @@ pub struct Exhaust {
     pipe_tap: Vec<usize>,
     box_tap: Option<usize>,
     /// mouths of each tip
-    tips: Vec<usize>,
-    /// mass outflow's derivative to pressure at 1 m, per mouth
-    out_gain: Vec<Glide>,
+    pub tips: Vec<usize>,
     /// gas in each manifold before its turbine: temperature now, and its
     /// flow-weighted mean
     slug: Vec<[f64; 2]>,
@@ -116,16 +125,29 @@ impl Builder<'_> {
         let small = area.min(self.net.lines[prev].area);
         let seed = self.seed();
         let ks = Builder::pipe_k(length, small);
-        // The viscous part of the wall's loss at the bottom of the band
-        // (60 Hz, 700 K), which the lines' own filters leave out: it is what
-        // lets a long pipe stop booming once the flow has stopped.
-        let alpha = (PI * 60.0 * 6e-5f64).sqrt() / ((area / PI).sqrt() * 530.0);
-        let mut n = Loss::new(b(prev), a(l), 2.0 * alpha * length * 530.0 / area, k, k, small).noisy(seed, UNSTEADY, self.sr);
+        // The viscous part of the wall's loss below the reach of the lines' own
+        // filters (15 Hz, 700 K): it is what lets a long pipe stop breathing
+        // once the flow has stopped.
+        let alpha = (PI * 15.0 * 6e-5f64).sqrt() / ((area / PI).sqrt() * 530.0);
+        let mut n = Loss::new(b(prev), a(l), 2.0 * alpha * length * 530.0 / area * T_REF / 700.0, k, k, small).noisy(seed, UNSTEADY, self.sr);
         // the turbulence of a smooth run of pipe is far weaker than an edge's
         n.ks = ks;
         n.unsteady *= (0.25 + k + ks).min(1.0);
         self.net.losses.push(n);
         l
+    }
+    /// The last pipe opens into, or out of, a box: `end` is the narrow side.
+    fn rim(&mut self, end: usize, small: f64, wide: f64) {
+        if let Some(n) = self.net.losses.last_mut() {
+            n.rim = Some(Rim::new(end, small, wide, self.sr));
+        }
+    }
+    /// Tail pipe `next`, if `box_` before it is a chamber and no pipe.
+    fn way_out(&mut self, box_: usize, next: usize) {
+        let (wide, small) = (self.net.lines[box_].area, self.net.lines[next].area);
+        if wide > 2.5 * small {
+            self.rim(a(next), small, wide);
+        }
     }
     /// A catalyst or filter can and the pipe behind it: a brick of fine
     /// channels, half of its laminar resistance `r1` at each face.
@@ -137,6 +159,12 @@ impl Builder<'_> {
             Feed::Lines(vec![prev]),
             rated,
         );
+        // Cordierite with 0.1-0.17 mm walls weighs 0.35-0.6 kg per litre of
+        // brick, 1.0 kJ/kg/K hot.  Channels of 2 x `channel`: Nu = 3.6, so
+        // h = 1.8 k / channel over 2 / channel of wall per volume of gas,
+        // k = 0.06 W/m/K at 900 K.
+        let flow = 1150.0 * rated;
+        self.net.brick(l, 450.0 * volume * 1000.0 / flow, 3.6 * 0.06 * open * length / (channel * channel * flow));
         // the inlet cone's jet spreads over the face: most of its head is lost
         self.net.losses.push(Loss::new(b(prev), a(l), 0.5 * r1, 0.8, 0.5, area));
         let next = self.pipe(l, behind, area, 0.3, rated);
@@ -161,8 +189,8 @@ impl Builder<'_> {
             // isothermal inside the wool: gamma times the compliance
             let v = volume / n as f64 * 0.95 * 1.33;
             let t = self.net.lines[l].t;
-            let rho = P_ATM / (R_GAS * 650.0);
-            let br = Branch::new(0.0, PACKING / (rho * wall), v / c2(t), self.sr);
+            let rho = P_ATM / (R_GAS * T_REF);
+            let br = Branch::new(0.0, PACKING / (rho * wall), v / c2_ref(t), self.sr);
             self.net.branch(j, br, v, l);
             l = next;
         }
@@ -177,14 +205,17 @@ impl Builder<'_> {
         let length = volume / shell;
         let tube = area * self.s.tube_ratio;
         let c1 = self.pipe(prev, 0.42 * length, shell, 1.0, rated);
+        self.rim(b(prev), area, shell);
         let t = self.pipe(c1, 0.55 * length, tube, 0.5, rated);
+        self.rim(a(t), tube, shell);
         let c2a = self.pipe(t, 0.29 * length, shell, 1.0, rated);
+        self.rim(b(t), tube, shell);
         let c2b = self.line(0.29 * length, shell, Feed::Lines(vec![c2a]), rated);
         let j = self.net.junction(vec![b(c2a), a(c2b)], 0.0, c2a);
         let v = c.muffler_volume_m3.max(3e-4);
         let neck = c.muffler_neck_area_m2.max(1e-4);
         let le = c.muffler_neck_len_m + 1.5 * (neck / PI).sqrt();
-        let comp = v / c2(T_START);
+        let comp = v / c2_ref(T_REF);
         let l = le / neck;
         // Q of a necked chamber with some gas moving past its mouth: 3-8
         let br = Branch::new(l, (l / comp).sqrt() / 4.0, comp, self.sr);
@@ -217,12 +248,10 @@ impl Exhaust {
     pub fn new(c: &Cfg, rig: &Rig, s: &Sizes, seed: u64, sr: f64) -> Exhaust {
         let n_col = s.collectors.len();
         let mut bld = Builder {
-            net: Net::new(rig.ports, T_START, 6.0, sr),
+            net: Net::new(rig.ports, T_START, 6.0, sr).by_volume(),
             sr,
             seed,
-            // corrugated flex and welds scatter a little more than a smooth
-            // tube
-            rough: if c.flex_pipe { 1.8 } else { 1.3 },
+            rough: DRAWN,
             crest: 5e4,
             s,
         };
@@ -248,7 +277,6 @@ impl Exhaust {
             pipe_tap: Vec::new(),
             box_tap: None,
             tips: Vec::new(),
-            out_gain: Vec::new(),
             slug: vec![[0.0; 2]; n_col],
             slug_v: 1.0,
             tails: Vec::new(),
@@ -280,7 +308,6 @@ impl Exhaust {
                 x.down.push(l);
             }
             x.net = bld.net;
-            x.out_gain = vec![Glide::new(1.0 / (4.0 * PI)); x.net.mouths.len()];
             return x;
         }
 
@@ -388,7 +415,11 @@ impl Exhaust {
             // left and right never have quite the same way to the joint
             let front = share[0] * pipe * (1.0 + 0.04 * ci as f64) + extra;
             let mut l = *e;
+            if c.flex_pipe {
+                bld.rough = FLEX;
+            }
             l = bld.pipe(l, if s.cat { 0.35 * front } else { front }, s.branch_area, 0.1, rated_c);
+            bld.rough = DRAWN;
             if s.cat {
                 let vd = rig.swept_total() / n_col as f64 * if rig.kind == v2_base::Kind::Rotary { 0.75 } else { 1.0 };
                 let r = s.cat_channel_radius;
@@ -397,7 +428,7 @@ impl Exhaust {
                 let volume = 0.7 * vd;
                 // laminar flow in square channels: dp = 28.4 mu u L / d^2
                 let mu = 3.9e-5;
-                let rho = P_ATM / (R_GAS * 900.0);
+                let rho = P_ATM / (R_GAS * T_REF);
                 let open = 0.72 * volume / 0.13;
                 let r1 = 28.4 * mu * 0.13 / (4.0 * r * r * rho * open);
                 let behind = 0.65 * front;
@@ -461,6 +492,7 @@ impl Exhaust {
             let split = if n_tips > 1 {
                 let l2 = bld.line(0.05, s.main_area, Feed::Lines(vec![l]), flow);
                 bld.net.losses.push(Loss::new(b(l), a(l2), 0.0, 0.1, 0.1, s.main_area));
+                bld.way_out(l, l2);
                 Some(l2)
             } else {
                 None
@@ -474,6 +506,7 @@ impl Exhaust {
                     t
                 } else {
                     let t = bld.pipe(l, len, tail_area, if s.boxes.is_empty() { 0.1 } else { 0.5 }, flow);
+                    bld.way_out(l, t);
                     if !s.boxes.is_empty() {
                         x.flap.push((bld.net.losses.len() - 1, bld.net.losses.last().map_or(tail_area, |n| n.area)));
                         x.tails.push(t);
@@ -506,7 +539,6 @@ impl Exhaust {
             }
         }
         x.net = bld.net;
-        x.out_gain = vec![Glide::new(1.0 / (4.0 * PI)); x.net.mouths.len()];
         x
     }
 
@@ -531,10 +563,6 @@ impl Exhaust {
             n.area = area * open / (1.0 + 0.6 / (n.k[0] + n.ks) * (1.0 / open - 1.0)).sqrt();
         }
         self.net.control(n);
-        for (g, m) in self.out_gain.iter_mut().zip(&self.net.mouths) {
-            // rho_air / rho_gas = T / T_amb
-            g.aim(self.net.outlet_t(m.end / 2).max(T_AMB) / (T_AMB * 4.0 * PI), n);
-        }
         for c in 0..self.ports.len() {
             let (mut s, mut f) = (0.0, 0.0);
             for p in &self.ports[c] {
@@ -601,7 +629,7 @@ impl Exhaust {
                 break;
             }
             let l = &self.net.lines[self.lead[c]];
-            let (through, t) = (l.y.v * (self.net.waves.inc[b(self.lead[c])] - self.net.waves.inc[a(self.lead[c])]), l.t);
+            let (through, t) = (l.heavy() * l.y.v * (self.net.waves.inc[b(self.lead[c])] - self.net.waves.inc[a(self.lead[c])]), l.t);
             let (f, o) = self.zones[c].mix(fuel[c], air[c], through, t, self.dt);
             if let Some(i) = self.far[c] {
                 let t = 0.85 * t;
@@ -615,8 +643,9 @@ impl Exhaust {
                     // ... and what then goes through the turbine is hot
                     s[0] = (s[0] * (1.0 + q * self.dt * z.per_kg_k / 1150.0)).min(2200.0);
                 }
-                // dV = (g-1)/(g p) dQ, written as mass at the pipe's density
-                self.net.junctions[z.junction].source += 0.33 * q / c2(z.wall.max(600.0));
+                // dV = (g-1)/(g p) dQ, as flow at T_REF
+                let g = gamma(z.wall.max(600.0));
+                self.net.junctions[z.junction].source += (g - 1.0) * q / (g * R_GAS * T_REF);
             }
         }
         self.net.scatter();
@@ -626,9 +655,6 @@ impl Exhaust {
     /// mouth, whatever the gas's own temperature.
     #[inline(always)]
     pub fn write(&mut self, out: &mut GasOut) {
-        for g in &mut self.out_gain {
-            g.step();
-        }
         for i in 0..self.tips.len().min(out.tip.len()) {
             out.tip[i] = self.sound(self.tips[i]) as f32;
         }
@@ -657,13 +683,13 @@ impl Exhaust {
                 Some(g) => {
                     let g = &self.net.gates[g];
                     out.p_coll[c] = g.p_up as f32;
-                    out.mdot_coll[c] = (g.m + g.m_vent) as f32;
+                    out.mdot_coll[c] = ((g.m + g.m_vent) * self.net.lines[self.lead[c]].heavy()) as f32;
                     out.p_down[c] = (P_ATM + self.net.p(g.b)) as f32;
                 }
                 None => {
                     out.p_coll[c] = (P_ATM + at) as f32;
                     let w = &self.net.waves;
-                    out.mdot_coll[c] = (w.y[lead] * (w.out[lead] - w.inc[lead])) as f32;
+                    out.mdot_coll[c] = (self.net.lines[self.lead[c]].heavy() * w.y[lead] * (w.out[lead] - w.inc[lead])) as f32;
                     out.p_down[c] = (P_ATM + self.net.p(self.pipe_tap[c])) as f32;
                 }
             }
@@ -678,11 +704,11 @@ impl Exhaust {
         out.ac_silencer = (p - *s) as f32;
     }
 
-    /// Pressure at 1 m of a mouth (Pa): monopole of the volume it pushes out,
-    /// plus the jet it blows.
+    /// Pressure at 1 m of a mouth (Pa): monopole of the volume it pushes out
+    /// (flow at T_REF, in air of T_AMB), plus the jet it blows.
     #[inline(always)]
     fn sound(&self, m: usize) -> f64 {
-        self.net.mouth_out[m] * self.out_gain[m].v + self.net.mouths[m].jet
+        self.net.mouth_out[m] * (T_REF / (T_AMB * 4.0 * PI)) + self.net.mouths[m].jet
     }
 
     /// Chemical energy waiting in the pipes (J), for the tests.

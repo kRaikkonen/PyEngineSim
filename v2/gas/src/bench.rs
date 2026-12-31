@@ -114,8 +114,9 @@ impl Bench {
         let turn = (0.03 + 0.09 * x * (1.0 - pedal) + 0.97 * pedal.powf(1.5)).min(1.0);
         let phi = (8.0 + 78.0 * turn).to_radians();
         b.ecu.throttle = (0.005 + 0.98 * (1.0 - phi.cos() / 8f64.to_radians().cos()).max(0.0)) as f32;
-        b.ecu.vvt = (0.5 * (1.0 - (2.0 * x - 1.0).powi(2)).max(0.0)) as f32;
-        b.ecu.high_cam = if c.valve_lift == "continuous" { (0.02 + 0.98 * pedal) as f32 } else { (x > 0.6) as u8 as f32 };
+        // the ecu's full-load line, and its light-load one
+        b.ecu.vvt = (Cfg::phaser_at_full_load(c.one_cam(), x) * if pedal > 0.5 { 1.0 } else { 0.2 }) as f32;
+        b.ecu.high_cam = if c.valve_lift == "continuous" { (0.02 + 0.98 * pedal) as f32 } else { (c.switched_by_load() || rpm > c.switch_rpm()) as u8 as f32 };
         if c.valve_lift == "continuous" {
             b.ecu.throttle = b.ecu.throttle.max(0.2);
         }

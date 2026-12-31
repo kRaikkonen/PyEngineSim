@@ -3488,6 +3488,117 @@ _VARIABLE_VALVE = {
     "db11": "VVT", "vulcan": "VVT", "valk": "VVT", "ftype": "VVT",
     "p1": "VVT", "senna": "VVT", "one1": "VVT",
 }
+# --- V2 only: the valve gear as built ------------------------------------------
+# [S] = stated by the source, [D] = derived from it or from a sister engine, as
+# said.  Durations at 1 mm of valve lift.  What is missing here was looked for
+# and not found; V2 then goes by rule.
+_VALVE_GEAR = {
+    # B16B.  High cam at 1 mm: IN 18 BTDC / 45 ABDC, 11.5 mm; EX 45 BBDC / 10
+    # ATDC, 10.5 mm [S] honda.co.jp/factbook/auto/CIVIC/19970822/cv97-006.html.
+    # 6100 rpm [S] low-offset.com/honda/b16-engine (motor-car.net says 5800).
+    # No phaser: DOHC VTEC, not i-VTEC.  Low lobes: not found.
+    "ek9": dict(cam_switch="both", cam_switch_rpm=6100.0, cam_in_phase_deg=0.0, cam_ex_phase_deg=0.0,
+                cam_in_lift_mm=11.5, cam_in_dur_deg=243.0, cam_in_centre_deg=103.5,
+                cam_ex_lift_mm=10.5, cam_ex_dur_deg=235.0, cam_ex_centre_deg=107.5),
+    # K20A Type R.  6000 rpm [S] honda.co.jp/factbook/auto/INTEGRA/200107/07.html
+    # (5800 for the export K20A2).  Lifts and durations 280/278, 244/240 and
+    # 245/244 deg [S] motorreviewer.com/engine.php?engine_id=163, which does not
+    # say at what lift: taken seat to seat, x 0.87 / 0.84 for 1 mm, the two low
+    # lobes averaged [D].  VTC on the intake [S], 50 deg [D] from the K24A
+    # (Honda R&D Technical Review 20-1, 2008).
+    "ep3": dict(cam_switch="both", cam_switch_rpm=6000.0, cam_in_phase_deg=50.0, cam_ex_phase_deg=0.0,
+                cam_in_lift_mm=12.65, cam_in_dur_deg=243.0, cam_ex_lift_mm=12.14, cam_ex_dur_deg=240.0,
+                cam_in_low_lift_mm=9.26, cam_in_low_dur_deg=205.0,
+                cam_ex_low_lift_mm=8.67, cam_ex_low_dur_deg=202.0),
+    # K20C1.  Exhaust side only, phasers on both cams [S]
+    # global.honda/jp/tech/engine/car/K20C_civictyper_vtecturbo.  Speed of the
+    # change and lobes: not found.  4900 is where V2's two estimated lobes give
+    # the same torque (estimate, 3500-5200; owners guess 3500-3750).
+    # Ranges not found: intake 50 [D] from the K24A, exhaust 20 by the rule.
+    "fk8": dict(cam_switch="ex", cam_switch_rpm=4900.0, cam_in_phase_deg=50.0, cam_ex_phase_deg=20.0),
+    # C30A.  5800 rpm, intake 8.7 and 8.3 mm low, 10.2 high [S]
+    # global.honda/en/tech/engine/car/C30A_NSX_vtec_DOHC.  Angles (low: IN 7.5
+    # and 12.5 ATDC / 25 ABDC, EX 30 and 25 BBDC / 7.5 BTDC, 7.7 and 7.4 mm;
+    # high: IN 5 BTDC / 45 ABDC, EX 40 BBDC / 5 ATDC, 9.0 mm) [S, owner's copy
+    # of the manual] nsxprime.com/threads/need-some-help-on-camshaft-specs.99690.
+    # Its two valves have slightly different low lobes: averaged.  No phaser.
+    "nsx": dict(cam_switch="both", cam_switch_rpm=5800.0, cam_in_phase_deg=0.0, cam_ex_phase_deg=0.0,
+                cam_in_lift_mm=10.2, cam_in_dur_deg=230.0, cam_in_centre_deg=110.0,
+                cam_ex_lift_mm=9.0, cam_ex_dur_deg=225.0, cam_ex_centre_deg=107.5,
+                cam_in_low_lift_mm=8.5, cam_in_low_dur_deg=195.0,
+                cam_ex_low_lift_mm=7.55, cam_ex_low_dur_deg=200.0),
+    # EA855 evo.  Exhaust side only, same lift: 200 deg / 10 mm and 270 deg /
+    # 10 mm; intake 195 deg / 10.7 mm; phasers 42 ex, 50 in; to the long lobe
+    # at about 3800 rpm and 11 bar [S] Audi SSP 920273,
+    # static.nhtsa.gov/odi/tsbs/2017/MC-10127901-9999.pdf.  It does not say at
+    # what lift.  Taken seat to seat [D], x 0.84 for 1 mm: at 1 mm the long lobe
+    # would be 317 deg on its seats, more than a racing cam, and the model's
+    # torque would not fall from 5850 to 7000 rpm as the published one does.
+    "rs3": dict(cam_switch="ex", cam_switch_rpm=3800.0, cam_switch_load=1.0,
+                cam_in_phase_deg=50.0, cam_ex_phase_deg=42.0,
+                cam_in_lift_mm=10.7, cam_in_dur_deg=164.0, cam_ex_lift_mm=10.0, cam_ex_dur_deg=227.0,
+                cam_ex_low_lift_mm=10.0, cam_ex_low_dur_deg=168.0),
+    # The older EA855 (2009-2015): the evo is the first five-cylinder with a
+    # valvelift system [S] audi-technology-portal.de, TT RS powertrain; its
+    # intake phaser had 42 deg [S] SSP 920273.
+    "d8gto": dict(cam_switch="none", cam_in_phase_deg=42.0),
+    # M139: exhaust side, two cams per valve [S] starmagazine.mbca.org/node/7148280.
+    # Speed, lifts, ranges: not found.
+    "a45": dict(cam_switch="ex"),
+    # EA839: intake side, by load, 6 mm / 130 deg and 10 mm / 180 deg; phasers
+    # 50 deg on both [S] motor-car.net/vw-engines/item/20039-vw-ea839.  The load
+    # itself: estimate, 0.7-1.1.
+    "rs5": dict(cam_switch="in", cam_switch_load=0.9, cam_in_phase_deg=50.0, cam_ex_phase_deg=50.0,
+                cam_in_lift_mm=10.0, cam_in_dur_deg=180.0, cam_in_low_lift_mm=6.0, cam_in_low_dur_deg=130.0),
+    # 991 Turbo family: VarioCam Plus, i.e. an intake phaser and two intake
+    # lifts, small at part load [S] wikipedia.org/wiki/VarioCam; small lift
+    # 3.6 mm [D] presskit.porsche.de (the 991's Carrera).  Load: estimate.
+    "gt2rs": dict(cam_switch="in", cam_switch_load=0.9, cam_ex_phase_deg=0.0, cam_in_low_lift_mm=3.6),
+    # GT3 engines: rigid drive with shims, VarioCam turns both cams and does
+    # not touch the lift [S] newsroom.porsche.com/christophorus/en/2017/381.
+    # 50 deg intake [S, forum] rennlist.com 409469; 30 deg exhaust [D] from the
+    # 718 GTS 4.0, media.porsche.com/mediakit/718-gts-4-0-models.
+    "gt3": dict(cam_switch="none", cam_in_phase_deg=50.0, cam_ex_phase_deg=30.0),
+    "991rs": dict(cam_switch="none", cam_in_phase_deg=50.0, cam_ex_phase_deg=30.0),
+    # Mezger 4.0 and the 918's V8: no sign of a lift switch in any description
+    # [D]; ranges not found.
+    "997rs4": dict(cam_switch="none"),
+    "918": dict(cam_switch="none"),
+    # 993: one fixed cam per bank.  The 996 was the first 911 with VarioCam [S]
+    # total911.com/variocam-the-intelligent-variable-valve; what the 993 got in
+    # 1996 was VarioRAM, an intake.
+    "1": dict(cam_switch="none", cam_in_phase_deg=0.0, cam_ex_phase_deg=0.0),
+    # 4.2 FSI: Audi names the 2.8 / 3.2 V6 and the 2.0 TFSI as the engines with
+    # its valvelift system, never this one [D] audi-technology-portal.de;
+    # phasers on both cams [S] manualslib.com/manual/831738; 42 deg [D, not tied
+    # to this engine by the source] MC-10122280-9999.pdf; 11.0 mm [S] avtotachki.com.
+    "audiv8": dict(cam_switch="none", cam_in_phase_deg=42.0, cam_ex_phase_deg=42.0,
+                   cam_in_lift_mm=11.0, cam_ex_lift_mm=11.0),
+    # VVT-i on the JZ: intake only, 40-60 crank deg [S]
+    # toyota-club.net/files/faq/16-01-01_faq_vvt_2_eng.htm; the middle.
+    "9": dict(cam_in_phase_deg=50.0, cam_ex_phase_deg=0.0),
+    "2jzst": dict(cam_in_phase_deg=50.0, cam_ex_phase_deg=0.0),
+    # AVCS of 2002: intake only [D, as the label here says]; range not found.
+    "gdb": dict(cam_ex_phase_deg=0.0),
+    # EA888: 60 deg intake [D] from an article on the earlier 2.0 TSI,
+    # automotivetechinfo.com/wp-content/uploads/2018/11/2.0L-EA888-TSI-Engine.pdf.
+    "2": dict(cam_in_phase_deg=60.0),
+    # Hellcat: 0.571 / 0.536 in, intake centre 109 [S]
+    # musclecarclub.com/6-2-hemi-hellcat-engine.  Its 278 / 304 deg and 51 deg
+    # of overlap are NOT used: one source calls them advertised, a parts list
+    # "at .050 in", and read seat to seat V2 does not idle on them.
+    "8": dict(cam_in_lift_mm=14.5, cam_in_centre_deg=109.0, cam_ex_lift_mm=13.6),
+}
+# Headers as built, V2 only.  Primary lengths and diameters: none found for any
+# of these cars.
+_HEADERS = {
+    # cast iron, "4-2" merge into a front pipe [S] the EK9 fact book above
+    "ek9": dict(header_layout="4-2-1"),
+    "audiv8": dict(header_layout="4-2-1"),                 # [S] avtotachki.com, engine BNS
+    # equal-length runners [S] mag.lexus.co.uk/a-closer-look-inside-the-lfas-v10
+    "5": dict(header_equal=1.0), "lfax": dict(header_equal=1.0),
+    "rs5": dict(header_layout="integrated"),               # [S] motor-car.net, EA839
+}
 # Honda transverse engines famously spin the "wrong" way (CCW from the pulley).
 _CCW_ROTATION = {"ek9", "ep3", "fk8", "nsx"}
 # "hot vee" — exhaust + turbos inside the V valley (AMG M157/M177/M178, BMW
@@ -3721,6 +3832,9 @@ def _annotate(key, eng):
         eng.power_limit_kw = hp * 0.7457
     if not eng.variable_valve and key in _VARIABLE_VALVE:
         eng.variable_valve = _VARIABLE_VALVE[key]
+    for table in (_VALVE_GEAR, _HEADERS):          # V2 only, see there
+        for field, value in table.get(key, {}).items():
+            setattr(eng, field, value)
     if key in _CCW_ROTATION:
         eng.rotation = "CCW"
     if key in _HOT_V:

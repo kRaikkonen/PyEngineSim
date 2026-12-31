@@ -43,7 +43,7 @@ pub struct Side {
     /// temperature and fresh-air fraction of what is drawn from it
     pub t: f64,
     pub air: f64,
-    /// 1 / flow-weighted mean temperature of what the valves deliver
+    /// 1 / temperature the duct's flow is counted at (exhaust; see warmth.rs)
     pub it: f64,
 }
 
@@ -74,8 +74,8 @@ pub struct Build {
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Flow {
     pub ex: f64,
-    /// the same as the duct feels it: mass that would take up as much room
-    /// at the duct's mean temperature
+    /// the same as the duct counts it: mass that would take up as much room
+    /// at `T_REF`
     pub push: f64,
     pub inl: f64,
     /// temperature of the gas leaving (K), and its air and fuel fractions
@@ -329,9 +329,9 @@ impl Chamber {
             let cda = k.train.ex.cda(self.lift_ex) * self.build.cd_ex * (1.0 + rough * self.turb.step());
             let rt = R_GAS * self.t;
             if self.p >= ex.p {
-                // Blow-down gas is hotter than the duct's mean, the last of the
-                // exhaust stroke colder: the duct gives way to VOLUME.
-                let swell = (self.t * ex.it).clamp(0.4, 2.5);
+                // Blow-down gas is hotter than what fills the duct, the last of
+                // the exhaust stroke colder: the duct gives way to VOLUME.
+                let swell = self.t * ex.it;
                 let f = orifice(HOT, cda, rt, self.p, g * rt * k.dt * iv, ex.p, ex.z * swell);
                 out.push = f * swell;
                 out.ex = f;
@@ -343,9 +343,10 @@ impl Chamber {
             } else {
                 let rs = R_GAS * ex.t;
                 let z = g * rs * k.dt * iv;
-                let f = orifice(HOT, cda, rs, ex.p, ex.z, self.p, z);
+                let swell = ex.t * ex.it;
+                let f = orifice(HOT, cda, rs, ex.p, ex.z * swell, self.p, z);
                 out.ex = -f;
-                out.push = -f;
+                out.push = -f * swell;
                 self.p += z * f;
                 self.m += f * k.dt;
                 self.air += f * k.dt * ex.air;

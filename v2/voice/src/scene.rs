@@ -15,7 +15,8 @@
 //!   * the body in the way: diffraction over its edge (Maekawa / Kurze-
 //!     Anderson, IL = 10 lg(3 + 20 N)) plus what comes out underneath;
 //!   * the engine bay's lid and lining;
-//!   * air absorption (ISO 9613-1, 20 C, 50 %).
+//!   * air absorption (ISO 9613-1, 20 C, 50 %);
+//!   * behind a car on a road, what stands along it: see `Along`.
 
 use crate::shape::{Shape, Tap};
 use crate::View;
@@ -139,6 +140,24 @@ pub fn mouth(f: f64, a: f64, cos: f64) -> f64 {
     1.0 / (1.0 + x * x).sqrt()
 }
 
+/// Amplitude a tail pipe keeps after its sound has crossed its own jet.  The gas
+/// there is hot (and moving), sound runs faster in it, and what set out along the
+/// axis is bent away from it: the quiet cone behind every jet.  Fitted to a
+/// numerical solution of the wave equation in a spreading jet, tools/v2_jet.py:
+/// at 22 degrees and k a = 1 / 1.5 / 2 / 3 it is 1.7 / 2.5 / 4.7 / 7.8 dB behind a
+/// jet of 950 K and 130 m/s, 1.5 / 2.0 / 4.1 / 7.4 at 830 K and 45 m/s and still
+/// 0.9 / 2.0 / 3.6 / 7.0 at 550 K and 6 m/s -- so one curve does for every load.  To the
+/// side of it, past 60 degrees, nothing is taken away (what the jet adds there,
+/// some dB above k a = 2, is left out: nobody listens there).
+pub fn jet_shade(f: f64, a: f64, cos: f64) -> f64 {
+    let deg = cos.clamp(-1.0, 1.0).acos().to_degrees();
+    let ka = 2.0 * std::f64::consts::PI * f / C_AIR * a;
+    let db = (39.0 / deg.max(10.0) - 0.63).max(0.0) * ka.powf(1.75);
+    // the jet's turbulence scatters some back into the cone, which the
+    // solution leaves out: 0.5-1 of its decibels, and an end to it
+    10f64.powf(-(0.8 * db).min(12.0) / 20.0)
+}
+
 /// Amplitude past an edge that makes the way longer by `detour` metres.
 pub fn screen(f: f64, detour: f64) -> f64 {
     let n = 2.0 * detour * f / C_AIR;
@@ -156,7 +175,7 @@ struct Path {
     /// the road's reflection loses its top
     dull: f32,
     dull_a: f32,
-    /// as it leaves, dulled, dulled and without its bottom, -
+    /// as it leaves, dulled, dulled and without its bottom, to the sides
     ring: Vec<[f32; 4]>,
     direct: [Tap; 2],
     road: [Tap; 2],
@@ -165,25 +184,196 @@ struct Path {
     /// ... which a sheet of half a metre does only to waves shorter than it
     floor: f32,
     floor_a: f32,
+    /// the same source as the street to the left and right hears it: past the
+    /// car's flanks, not over its tail
+    aside: Shape,
+    /// how much later than the rightmost source it reaches the right side
+    /// (samples): two mouths half a metre apart do not work in step sideways.
+    /// For the houses on the left the order is the other way round, which
+    /// changes the comb's place and not its size
+    across: usize,
 }
 
 pub struct Scene {
     paths: Vec<Path>,
     at: usize,
-    /// the far verge of the road (behind the car only): see `verge`
-    side: Option<Side>,
+    /// what stands along the road (behind the car only)
+    street: Option<Street>,
 }
 
-/// Verges, kerbs, a hedge or a barrier some 4 and 7 m to the sides: a weak,
-/// dull return 20-25 dB under the direct sound.  Enough that the car stands
-/// on a road and not in an anechoic room; no more is claimed, because a road
-/// has no reverberation.  (Estimate; reflection 0.3 of the pressure, range
-/// 0 for a field .. 0.8 for a wall.)
-struct Side {
-    ring: Vec<[f32; LAYERS]>,
-    lp: [f32; LAYERS],
-    a: f32,
-    tap: [Tap; 2],
+/// What lines the road.  Outdoors nothing comes back from above and most
+/// things are far away, so there is no reverberation in the sense of a room;
+/// what there is are the few surfaces one drives past, each once, and between
+/// two rows of houses a little to and fro.  All of it is estimate: the road
+/// chosen is an ordinary one with houses, not a gorge and not a field.  The
+/// levels follow from the distances, nothing sets them.
+///
+/// For the size of it: the British road noise rules (CRTN, cl. 26.2) add
+/// 1.5 dB for a closed row of houses opposite, that is reflected energy 4 dB
+/// under the direct, at a listener some 10 m from the traffic.  At the 3 m of
+/// this one the direct sound is some 10 dB stronger, the reflected about the
+/// same.  What comes out here: hedges 20 and houses 17 dB under the direct
+/// click, over within 0.25 s.  Line by line it can be more, because the direct
+/// sound has holes (the road's image, two banks that cancel in the middle
+/// behind the car) and the street, which hears the car from the side, has not.
+struct Along {
+    /// a hedge, fence or low wall right and left of the car's middle (m), and
+    /// the part of the pressure it returns (range 0 .. 0.8 for a wall)
+    verge: [f64; 2],
+    verge_back: f64,
+    /// the house fronts (range 6-20 m: front gardens and pavement)
+    front: [f64; 2],
+    /// two floors (range 4-10 m)
+    height: f64,
+    /// the part of the row that is house and not gap (0 for a field, 1 a terrace)
+    built: f64,
+}
+
+/// A car keeping right on a two-lane street with houses: some 21 m from front
+/// to front (estimate, 15-30).  Detached houses with gaps between them, 0.4
+/// built (range 0-1).  Held against the one real pull that could be measured,
+/// a 2JZ in some hall-like place (-13 dB in 50-200 ms, all bands): 0.65 gave 1-3
+/// dB more than that, which a street should not; 0.4 is within 1 dB of it, but
+/// earlier (50-100 ms still 4 dB over, 100-200 ms at least 3 under).
+const STREET: Along = Along { verge: [4.0, 7.0], verge_back: 0.3, front: [9.0, 12.5], height: 6.0, built: 0.4 };
+/// A circuit: barrier at the same place, stands and pit buildings behind run-off.
+const TRACK: Along = Along { verge: [4.0, 7.0], verge_back: 0.3, front: [20.0, 30.0], height: 10.0, built: 0.5 };
+/// An airfield: nothing but what is right beside the aircraft.
+const FIELD: Along = Along { verge: [4.0, 7.0], verge_back: 0.3, front: [20.0, 30.0], height: 0.0, built: 0.0 };
+
+/// Brick, render and glass keep this share of the energy (absorption 0.05-0.1
+/// at mid frequencies)
+const FRONT_KEEPS: f64 = 0.92;
+/// of which windows, sills, doors and porches throw this much every way
+/// instead of mirroring it (published street models use 0.1-0.5)
+const FRONT_SCATTERS: f64 = 0.4;
+/// Source and listener are both over the road: each surface sees the source
+/// and its image, and the ear hears both.  Energy 1 + 0.95^2; the direct
+/// sound has the same.
+const OVER_ROAD: f64 = 1.38;
+
+/// One return: samples ago, and at the two ears.
+#[derive(Clone, Copy, Debug)]
+struct Echo {
+    ago: usize,
+    g: [f32; 2],
+}
+
+struct Street {
+    /// what the sides of the car give off, per layer: dulled by the hedge,
+    /// and by the air on the way to the houses and back
+    ring: Vec<[[f32; LAYERS]; 2]>,
+    lp: [[f32; LAYERS]; 2],
+    a: [f32; 2],
+    near: Vec<Echo>,
+    far: Vec<Echo>,
+}
+
+impl Along {
+    /// Every return as (way in m, how far to the right it comes from -1..1,
+    /// amplitude re the source's pressure at 1 m): hedge, then houses.
+    /// `back`: how far the ear is behind the source.
+    fn returns(&self, back: f64) -> (Vec<[f64; 3]>, Vec<[f64; 3]>) {
+        let far = |across: f64| (across * across + back * back).sqrt();
+        let hedge = [1.0, -1.0].iter().zip(self.verge).map(|(s, d)| {
+            let r = far(2.0 * d);
+            [r, s * 2.0 * d / r, self.verge_back / r]
+        });
+        let mut house = Vec::new();
+        if self.built > 0.0 {
+            // mirrored: once in each front, and to and fro between the two.
+            // The mirror point falls on house or gap; on the average of the way
+            let once = (FRONT_KEEPS * (1.0 - FRONT_SCATTERS) * self.built).sqrt();
+            let width = self.front[0] + self.front[1];
+            for (i, s) in [(0, 1.0), (1, -1.0)] {
+                for (n, across) in [(1, 2.0 * self.front[i]), (2, 2.0 * width), (3, 2.0 * (width + self.front[i])), (4, 4.0 * width)] {
+                    let r = far(across);
+                    house.push([r, s * across / r, once.powi(n) / r]);
+                }
+                // thrown back: the front in pieces, each a matt (Lambert) face
+                // that takes in p^2 cos and gives it out over a half space:
+                // p^2 = scattered share x area x cos cos / (pi r1^2 r2^2)
+                let (d, dy, dz) = (self.front[i], 2.4, self.height / 2.0);
+                for k in 0..2 * PIECES {
+                    // not in step: windows and doors are not (golden ratio)
+                    let off = (k as f64 * 0.618_034).fract() - 0.5;
+                    let y = ((k / 2) as f64 - 0.5 * PIECES as f64 + 0.5 + 0.8 * off) * dy;
+                    let z = ((k % 2) as f64 + 0.5) * dz;
+                    let r1 = (d * d + (y - 0.5 * back).powi(2) + z * z).sqrt();
+                    let r2 = (d * d + (y + 0.5 * back).powi(2) + z * z).sqrt();
+                    let e = FRONT_KEEPS * FRONT_SCATTERS * self.built * dy * dz * d * d
+                        / (std::f64::consts::PI * (r1 * r2).powi(3));
+                    house.push([r1 + r2, s * d / r2, e.sqrt()]);
+                }
+            }
+        }
+        (hedge.collect(), house)
+    }
+}
+/// pieces a front is cut into along the road (2.4 m each: 53 m of road)
+const PIECES: usize = 22;
+
+impl Street {
+    /// `first`: the way (m) whose arrival is time zero.
+    fn new(w: &Along, back: f64, first: f64, width: f64, sr: f64) -> Street {
+        let (hedge, house) = w.returns(back);
+        let all: f64 = hedge.iter().chain(&house).map(|v| v[2] * v[2]).sum();
+        let echoes = |v: Vec<[f64; 3]>| -> Vec<Echo> {
+            let mut o: Vec<Echo> = v
+                .into_iter()
+                // all that is left out together is under 0.1 dB
+                .filter(|v| v[2] * v[2] > 4e-4 * all)
+                .map(|[r, side, g]| Echo {
+                    ago: ((r - first) / C_AIR * sr).round().max(1.0) as usize,
+                    g: [-side, side].map(|own| (OVER_ROAD * g * (1.0 + width * own)) as f32),
+                })
+                .collect();
+            o.sort_by_key(|e| e.ago);
+            o
+        };
+        let (near, far) = (echoes(hedge), echoes(house));
+        let n = near.iter().chain(&far).map(|e| e.ago).max().unwrap_or(1) + 1;
+        // air over the usual 25 m to the houses and back: 2.5 dB at 8 kHz
+        let r = 2.0 * w.front[0] + 7.0;
+        let fc = 8000.0 / (10f64.powf(air_db(8000.0) * r / 10.0) - 1.0).sqrt();
+        Street {
+            ring: vec![[[0.0; LAYERS]; 2]; n.next_power_of_two()],
+            lp: [[0.0; LAYERS]; 2],
+            a: [one_pole(2500.0, sr), one_pole(fc, sr)],
+            near,
+            far,
+        }
+    }
+
+    #[inline]
+    fn step(&mut self, x: [f32; LAYERS], at: usize, out: &mut Ears) {
+        let mask = self.ring.len() - 1;
+        for w in 0..2 {
+            for l in 0..LAYERS {
+                self.lp[w][l] += self.a[w] * (x[l] - self.lp[w][l]);
+            }
+        }
+        self.ring[at & mask] = self.lp;
+        let mut sum = [[0.0f32; LAYERS]; 2];
+        for (w, list) in [&self.near, &self.far].into_iter().enumerate() {
+            for e in list {
+                let v = &self.ring[at.wrapping_sub(e.ago) & mask][w];
+                for l in 0..LAYERS {
+                    sum[0][l] += e.g[0] * v[l];
+                    sum[1][l] += e.g[1] * v[l];
+                }
+            }
+        }
+        for l in 0..LAYERS {
+            out[l][0] += sum[0][l];
+            out[l][1] += sum[1][l];
+        }
+    }
+
+    fn clear(&mut self) {
+        self.lp = [[0.0; LAYERS]; 2];
+        self.ring.fill([[0.0; LAYERS]; 2]);
+    }
 }
 
 struct Place {
@@ -193,7 +383,8 @@ struct Place {
     width: f64,
     /// nearest a source is taken (m)
     near: f64,
-    verge: bool,
+    /// is the car on a road, with what stands beside it
+    street: bool,
 }
 
 /// Rear end of the body along y, and the edge the engine-bay sound has to pass
@@ -221,10 +412,10 @@ fn place(view: View, rig: &Rig) -> Place {
                 Body::Aircraft => -3.0,
             };
             let x = if b == Body::Aircraft { 1.6 } else { 0.4 };
-            Place { ear: [x, tail - 3.0, 1.5], look: [0.0, 1.0, 0.0], width: 0.45, near: 0.3, verge: true }
+            Place { ear: [x, tail - 3.0, 1.5], look: [0.0, 1.0, 0.0], width: 0.45, near: 0.3, street: true }
         }
         // the camera pod on top of the roll hoop, just behind the airbox's lip
-        (View::Cabin, _) => Place { ear: [0.0, -0.12, 1.28], look: [0.0, 1.0, 0.0], width: 0.30, near: 0.3, verge: false },
+        (View::Cabin, _) => Place { ear: [0.0, -0.12, 1.28], look: [0.0, 1.0, 0.0], width: 0.30, near: 0.3, street: false },
         // leaning over the open bay from outside the car, a metre from the engine
         (View::Bay, _) => {
             let out = if e[1] > 0.0 { 1.0 } else { -1.0 };
@@ -234,7 +425,7 @@ fn place(view: View, rig: &Rig) -> Place {
                 look: [0.0, -out, 0.0],
                 width: 0.30,
                 near: 0.3,
-                verge: false,
+                street: false,
             }
         }
     }
@@ -254,6 +445,7 @@ impl Scene {
             .flat_map(|(_, s)| ears.iter().map(|e| dist(*s, *e)))
             .fold(f64::INFINITY, f64::min);
 
+        let rightmost = src.iter().map(|(_, s)| s[0]).fold(f64::NEG_INFINITY, f64::max);
         let paths = src
             .into_iter()
             .map(|(feed, s)| {
@@ -269,7 +461,11 @@ impl Scene {
                 let mag = |f: f64| {
                     let mut g = 10f64.powf(-air_db(f) * r / 20.0);
                     if let Some((a, dir)) = mouth_of {
-                        g *= mouth(f, a, to[0] * dir[0] + to[1] * dir[1] + to[2] * dir[2]);
+                        let cos = to[0] * dir[0] + to[1] * dir[1] + to[2] * dir[2];
+                        g *= mouth(f, a, cos);
+                        if matches!(feed, Feed::Tip(_)) {
+                            g *= jet_shade(f, a, cos);
+                        }
                     }
                     match (view, rig.body) {
                         // exposed: nothing between a stack and the ear
@@ -313,6 +509,22 @@ impl Scene {
                     g
                 };
                 let shape = Shape::fit(mag, sr);
+                // to the sides there is no body in the way, only what the
+                // source itself is shut in by; a mouth points past the houses
+                let aside = Shape::fit(
+                    |f: f64| {
+                        if let Some((a, dir)) = mouth_of {
+                            return mouth(f, a, dir[0].abs());
+                        }
+                        match feed {
+                            // out under the sill
+                            Feed::PipeShell | Feed::Gearbox | Feed::Screamer | Feed::Bov => screen(f, 0.05),
+                            _ if bay => lid(f, rig.body),
+                            _ => 1.0,
+                        }
+                    },
+                    sr,
+                );
                 let gain = |q: P3, ear: P3| {
                     let d = dist(q, ear);
                     let side = ((q[0] - p.ear[0]) * right[0] + (q[1] - p.ear[1]) * right[1]) / dist(q, p.ear);
@@ -337,7 +549,8 @@ impl Scene {
                     let deep = [s[0], s[1], -(s[2] + 2.0 * 0.14)];
                     [tap(deep, 0, 0.45), tap(deep, 1, 0.45)]
                 });
-                let n = road.iter().chain(under.iter().flatten()).chain(&direct).map(|t| t.reach()).max().unwrap_or(8) + 1;
+                let across = ((rightmost - s[0]) / C_AIR * sr).round() as usize;
+                let n = road.iter().chain(under.iter().flatten()).chain(&direct).map(|t| t.reach()).max().unwrap_or(8).max(across) + 1;
                 Path {
                     feed,
                     layer: feed.layer(),
@@ -350,24 +563,22 @@ impl Scene {
                     under,
                     floor: 0.0,
                     floor_a: one_pole(340.0, sr),
+                    aside,
+                    across,
                 }
             })
             .collect();
-        let side = p.verge.then(|| {
-            let far = |d: f64| 2.0 * (d * d + 2.6f64.powi(2)).sqrt();
-            let direct = 3.3;
-            let tap = [4.0, 7.0].map(|d| {
-                let r = far(d);
-                Tap::new((r - direct) / C_AIR * sr, 0.3 * direct / r)
-            });
-            Side {
-                ring: vec![[0.0; LAYERS]; (tap[1].reach() + 1).next_power_of_two()],
-                lp: [0.0; LAYERS],
-                a: one_pole(2500.0, sr),
-                tap,
-            }
+        let street = p.street.then(|| {
+            let w = match rig.body {
+                Body::Formula => &TRACK,
+                Body::Aircraft => &FIELD,
+                _ => &STREET,
+            };
+            // everything is taken to leave from the tail: the engine's own
+            // sound is up to 4 m further on, a few ms in returns of 40 and more
+            Street::new(w, 3.0, first, p.width, sr)
         });
-        Scene { paths, at: 0, side }
+        Scene { paths, at: 0, street }
     }
 
     #[inline]
@@ -375,12 +586,16 @@ impl Scene {
         let mut out = [[0.0f32; 2]; LAYERS];
         self.at = self.at.wrapping_add(1);
         let at = self.at;
+        let mut aside = [0.0f32; LAYERS];
         for p in &mut self.paths {
-            let x = p.shape.run(p.feed.read(bus));
+            let raw = p.feed.read(bus);
+            let x = p.shape.run(raw);
             p.dull += p.dull_a * (x - p.dull);
             let mask = p.ring.len() - 1;
             p.floor += p.floor_a * (p.dull - p.floor);
-            p.ring[at & mask] = [x, p.dull, p.dull - p.floor, 0.0];
+            let out_to = if self.street.is_some() { p.aside.run(raw) } else { 0.0 };
+            p.ring[at & mask] = [x, p.dull, p.dull - p.floor, out_to];
+            aside[p.layer] += p.ring[at.wrapping_sub(p.across) & mask][3];
             for e in 0..2 {
                 out[p.layer][e] += p.direct[e].read(&p.ring, at, 0) + p.road[e].read(&p.ring, at, 1);
             }
@@ -390,17 +605,8 @@ impl Scene {
                 }
             }
         }
-        if let Some(s) = &mut self.side {
-            let mask = s.ring.len() - 1;
-            for l in 0..LAYERS {
-                s.lp[l] += s.a * (0.5 * (out[l][0] + out[l][1]) - s.lp[l]);
-            }
-            s.ring[at & mask] = s.lp;
-            for (l, o) in out.iter_mut().enumerate() {
-                let (a, b) = (s.tap[0].read(&s.ring, at, l), s.tap[1].read(&s.ring, at, l));
-                o[0] += a + 0.4 * b;
-                o[1] += 0.4 * a + b;
-            }
+        if let Some(s) = &mut self.street {
+            s.step(aside, at, &mut out);
         }
         out
     }
@@ -408,13 +614,13 @@ impl Scene {
     pub fn clear(&mut self) {
         for p in &mut self.paths {
             p.shape.clear();
+            p.aside.clear();
             p.dull = 0.0;
             p.floor = 0.0;
             p.ring.fill([0.0; 4]);
         }
-        if let Some(s) = &mut self.side {
-            s.lp = [0.0; LAYERS];
-            s.ring.fill([0.0; LAYERS]);
+        if let Some(s) = &mut self.street {
+            s.clear();
         }
     }
 }
@@ -489,7 +695,7 @@ mod tests {
         let sr = 48_000.0;
         let (c, r) = car("a3");
         let mut s = Scene::new(&c, &r, View::Chase, sr);
-        s.side = None;
+        s.street = None;
         let p = place(View::Chase, &r);
         let t = r.tips[0].pos;
         let (d, g) = (dist(t, p.ear), dist([t[0], t[1], -t[2]], p.ear));
@@ -508,6 +714,33 @@ mod tests {
     }
 
     #[test]
+    fn a_hot_jet_bends_the_sound_away() {
+        // tools/v2_jet.py, 830 K, 45 m/s, 40 mm; dB at 14, 22, 30, 38, 58 degrees
+        let table = [
+            (707.0, [-1.2, -0.3, -0.2, -0.4, 0.0]),
+            (1414.0, [-3.9, -1.5, -0.8, -0.5, -0.1]),
+            (2828.0, [-7.8, -4.1, -2.8, -2.0, 0.8]),
+            (4000.0, [-12.5, -7.4, -5.4, -4.1, 2.7]),
+        ];
+        for (f, row) in table {
+            for (deg, want) in [14.0f64, 22.0, 30.0, 38.0, 58.0].into_iter().zip(row) {
+                let got = 20.0 * jet_shade(f, 0.04, deg.to_radians().cos()).log10();
+                assert!((got - 0.8 * f64::min(want, 0.0)).abs() < 1.7, "{f} Hz, {deg}: {got} for {want}");
+            }
+        }
+        for k in v2_base::testkit::CHECK {
+            let (_, r) = car(k);
+            let p = place(View::Chase, &r);
+            let t = &r.tips[0];
+            let d = dist(t.pos, p.ear);
+            let cos: f64 = (0..3).map(|i| (p.ear[i] - t.pos[i]) / d * t.dir[i]).sum();
+            let g = [1000.0, 2000.0, 4000.0].map(|f| 20.0 * jet_shade(f, t.radius, cos).log10());
+            println!("{k:7} {:3.0} deg off the axis, radius {:2.0} mm: {:+.1} {:+.1} {:+.1} dB at 1, 2, 4 kHz", cos.acos().to_degrees(), 1e3 * t.radius, g[0], g[1], g[2]);
+            assert!(g[0] <= 0.0 && g[2] >= -12.1);
+        }
+    }
+
+    #[test]
     fn the_body_shades_the_engine_from_behind() {
         let sr = 48_000.0;
         for k in ["a3", "aven", "8"] {
@@ -521,6 +754,71 @@ mod tests {
             let high = avg(&mut s, [2600.0, 3100.0, 3700.0, 4400.0, 5300.0]);
             let il = 20.0 * (low / high).log10();
             assert!((8.0..34.0).contains(&il), "{k}: {il:.1} dB");
+        }
+    }
+
+    /// The answer of the street alone to one click of the exhaust, both ears'
+    /// energy re the direct click with its road image, in a range of ms.
+    fn street_db(k: &str, from: f64, to: f64) -> f64 {
+        let sr = 48_000.0;
+        let (c, r) = car(k);
+        let click = |street: bool| {
+            let mut s = Scene::new(&c, &r, View::Chase, sr);
+            if !street {
+                s.street = None;
+            }
+            let mut b = Bus::default();
+            (0..(0.4 * sr) as usize)
+                .map(|i| {
+                    b.gas.tip[0] = if i == 0 { 1.0 } else { 0.0 };
+                    s.step(&b)[EXHAUST]
+                })
+                .collect::<Vec<_>>()
+        };
+        let (with, without) = (click(true), click(false));
+        let e = |v: &[f32; 2]| (v[0] * v[0] + v[1] * v[1]) as f64;
+        let direct: f64 = without.iter().map(e).sum();
+        let late: f64 = with
+            .iter()
+            .zip(&without)
+            .enumerate()
+            .filter(|(i, _)| (from..to).contains(&(*i as f64 / sr * 1000.0)))
+            .map(|(_, (a, b))| e(&[a[0] - b[0], a[1] - b[1]]))
+            .sum();
+        10.0 * (late / direct).max(1e-12).log10()
+    }
+
+    #[test]
+    fn a_street_answers_from_where_the_houses_are() {
+        // houses 9 and 12.5 m off: nothing of theirs before 2 x 9 m of way ...
+        let quiet = street_db("aven", 38.0, 43.0);
+        assert!(quiet < -60.0, "{quiet:.1} dB before the first front");
+        // ... the hedges alone as before, the houses some 17 dB under
+        let (hedge, house) = (street_db("aven", 10.0, 36.0), street_db("aven", 42.0, 250.0));
+        println!("hedge {hedge:.1}, houses {house:.1}, 50-100 ms {:.1}, 100-200 ms {:.1}", street_db("aven", 50.0, 100.0), street_db("aven", 100.0, 200.0));
+        assert!((-24.0..-15.0).contains(&hedge), "{hedge:.1}");
+        assert!((-20.0..-12.0).contains(&house), "{house:.1}");
+        // and over in a quarter of a second: a street is not a hall
+        assert!(street_db("aven", 250.0, 400.0) < -60.0);
+    }
+
+    #[test]
+    fn matt_house_fronts_give_back_what_they_were_given() {
+        // the pieces add up to the integral over an endless strip: for source
+        // and ear in the same place at distance d, 3 h / (8 d^3) while h << d
+        let w = Along { height: 1.0, built: 1.0, front: [9.0, 12.5], ..STREET };
+        let (_, house) = w.returns(0.0);
+        let got: f64 = house[4..4 + 2 * PIECES].iter().map(|v| v[2] * v[2]).sum();
+        let want = FRONT_KEEPS * FRONT_SCATTERS * 3.0 / (8.0 * 9f64.powi(3));
+        assert!((got / want - 1.0).abs() < 0.06, "{got:e} vs {want:e}");
+    }
+
+    #[test]
+    fn only_the_place_behind_a_car_has_a_street() {
+        for k in ["aven", "7"] {
+            let (c, r) = car(k);
+            assert!(Scene::new(&c, &r, View::Bay, 48_000.0).street.is_none());
+            assert!(Scene::new(&c, &r, View::Cabin, 48_000.0).street.is_none());
         }
     }
 

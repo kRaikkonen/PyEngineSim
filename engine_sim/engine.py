@@ -374,6 +374,31 @@ class Engine:
     valve_lift: str = "fixed"
     vtec_rpm: float = 0.0            # two-stage cam crossover rpm (0 -> auto 0.62*redline):
                                      #   the VE/torque STEP and the audio brightness jump
+    # --- valve gear and headers as they really are: read by V2 ONLY ----------
+    # (the classic voice keeps reading the labels above, right or wrong, and
+    # stays bit-identical).  Numbers and sources: presets._VALVE_GEAR and
+    # presets._HEADERS; the rules for what is not given: v2/base/src/cfg.rs
+    # and v2/gas/src/cams.rs.
+    cam_switch: str = ""             # which valves change lobes: "in" | "ex" |
+                                     #   "both" | "none"; "" = go by valve_lift
+    cam_switch_rpm: float = 0.0      # speed of the change (0 = rule).  With only
+    cam_switch_load: float = 0.0     #   a load (plenum pressure re ambient) given,
+                                     #   the small lobe is an economy lobe
+    cam_in_phase_deg: float = -1.0   # range of the cam phasers in CRANK degrees
+    cam_ex_phase_deg: float = -1.0   #   (0 = none, -1 = not known)
+    cam_in_lift_mm: float = 0.0      # working (or only) lobes: peak valve lift,
+    cam_ex_lift_mm: float = 0.0      #   0 = by cam_profile
+    cam_in_dur_deg: float = 0.0      # duration at 1 mm of valve lift, crank deg
+    cam_ex_dur_deg: float = 0.0
+    cam_in_centre_deg: float = 0.0   # lobe centre from gas-exchange TDC, with a
+    cam_ex_centre_deg: float = 0.0   #   phaser at half travel
+    cam_in_low_lift_mm: float = 0.0  # the low-speed (or economy) lobes
+    cam_ex_low_lift_mm: float = 0.0
+    cam_in_low_dur_deg: float = 0.0
+    cam_ex_low_dur_deg: float = 0.0
+    header_layout: str = ""          # "4-1" | "4-2-1" | "log" | "integrated";
+                                     #   "" = go by header_type
+    header_equal: float = -1.0       # 0..1 like header_equality, -1 = go by it
     integrated_manifold: bool = False  # exhaust manifold cast into the head (modern
     #                                    turbos): short, hot, tighter & more muffled
     # Cam profile: "mild" (smooth idle), "stock", "hot" (lopey idle + rasp),

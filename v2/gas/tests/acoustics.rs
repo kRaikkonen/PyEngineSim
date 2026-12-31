@@ -2,7 +2,7 @@
 
 use std::f64::consts::PI;
 use v2_gas::line::{Line, LineSpec, Steepener};
-use v2_gas::nodes::{Branch, Junction, Loss, Mouth, Waves};
+use v2_gas::nodes::{Branch, Junction, Loss, Mouth, Rim, Waves};
 use v2_gas::thermo::{gamma, R_GAS};
 use v2_base::P_ATM;
 
@@ -115,6 +115,33 @@ fn expansion_chamber() {
     }
 }
 
+/// A tube opening into a box: the mass at the rim, and what it does to a wave,
+/// against |T| = 2 / |1 + S1/S2 + z| with z = jkl in parallel with its resistance.
+#[test]
+fn rim_of_a_box() {
+    let (small, wide, t) = (0.004, 0.030, 700.0);
+    let c = sound(t);
+    let r = (small / PI).sqrt();
+    let l = 8.0 / (3.0 * PI) * r * (1.0 - 1.25 * (small / wide as f64).sqrt());
+    for f in [250.0, 1000.0, 2000.0, 4000.0] {
+        let mut w = waves(2);
+        (w.y, w.z) = (vec![small / c, wide / c], vec![c / small, c / wide]);
+        let mut n = Loss::new(0, 1, 0.0, 0.0, 0.0, small);
+        n.rim = Some(Rim::new(0, small, wide, SR));
+        let g = through(f, |x| {
+            (w.inc[0], w.inc[1]) = (x, 0.0);
+            n.scatter(&mut w);
+            w.out[1]
+        });
+        let (kl, q) = (2.0 * PI * f / c * l, 1.44);
+        let (re, im) = (kl * kl * q / (q * q + kl * kl), kl * q * q / (q * q + kl * kl));
+        // pressure in the box = Z2 m
+        let theory = 2.0 * small / wide / (1.0 + small / wide + re).hypot(im);
+        println!("{f} Hz: {:.2} dB re no rim, theory {:.2}", 20.0 * (g * (1.0 + small / wide) * 0.5 * wide / small).log10(), 20.0 * (theory * (1.0 + small / wide) * 0.5 * wide / small).log10());
+        assert!((g / theory - 1.0).abs() < 0.03, "{f}: {g} vs {theory}");
+    }
+}
+
 /// A side-branch resonator: TL = 20 log |1 + Zc / (2 Zb)|.
 #[test]
 fn helmholtz_branch() {
@@ -171,33 +198,56 @@ fn open_end() {
 }
 
 /// With outflow a mouth swallows sound: |R| = (1 - M) / (1 + M) at low
-/// frequency (Munt), which is what the lost dynamic pressure amounts to.
+/// frequency, less at higher ones.  Against Munt's exact solution
+/// (tools/v2_munt.py, 700 K gas into 298 K air), in total pressure.
 #[test]
 fn open_end_with_flow() {
     let (r, t) = (0.03, 700.0);
     let c = sound(t);
     let area = PI * r * r;
     let rho = P_ATM / (R_GAS * t);
-    for mach in [0.05, 0.1, 0.2] {
+    let reflect = |ka: f64, mach: f64| {
+        let f = ka * c / (2.0 * PI * r);
         let y = area / c;
         let mut w = waves(1);
         (w.y, w.z) = (vec![y], vec![1.0 / y]);
         let mut m = Mouth::new(0, r, SR);
-        for _ in 0..2 {
-            m.control(rho, 1.0);
-            m.q.step();
-        }
         // the steady wave that drives this flow: p+ - p- = rho c u, p+ + p- = rho u^2 / 2
         let u = mach * c;
         let steady = 0.5 * (rho * c * u + 0.5 * rho * u * u);
-        let g = through(60.0, |x| {
-            w.inc[0] = steady + x;
+        // the mean flow, and with it the jet's own time, settles over 5000 samples
+        for i in 0..60000 {
+            if i % 128 == 0 {
+                m.control(rho, 128.0);
+            }
+            w.inc[0] = steady;
             m.scatter(&mut w);
-            w.out[0]
-        });
-        let theory = (1.0 - mach) / (1.0 + mach);
-        println!("M {mach}: |R| {g:.3}, theory {theory:.3}, M got {:.3}", m.m / (rho * area * c));
-        assert!((g - theory).abs() < 0.01);
+        }
+        assert!((m.m / (rho * area * u) - 1.0).abs() < 0.01 || mach == 0.0);
+        // a whole number of cycles in the window
+        let f = (f / 5.0).round().max(1.0) * 5.0;
+        through(f, |x| {
+            w.inc[0] = steady + 10.0 * x;
+            m.scatter(&mut w);
+            0.1 * (w.out[0] - w.inc[0] + 10.0 * x + steady)
+        })
+    };
+    // no flow: the heavy air outside takes more than (ka)^2 / 4
+    for (ka, theory) in [(0.1, 0.983), (0.3, 0.876), (0.6, 0.674)] {
+        let g = reflect(ka, 0.0);
+        println!("no flow, ka {ka}: |R| {g:.3}, Munt {theory:.3}");
+        assert!((g - theory).abs() < 0.04, "ka {ka}: {g} vs {theory}");
+    }
+    for (mach, row) in [
+        (0.05, [(0.1, 0.905), (0.4, 0.911), (1.0, 0.937), (2.0, 0.953), (3.0, 0.934)]),
+        (0.10, [(0.1, 0.819), (0.4, 0.828), (1.0, 0.870), (2.0, 0.880), (3.0, 0.822)]),
+        (0.20, [(0.1, 0.668), (0.4, 0.680), (1.0, 0.737), (2.0, 0.703), (3.0, 0.586)]),
+    ] {
+        for (st, theory) in row {
+            let g = reflect(st * mach, mach);
+            println!("M {mach} w a/U {st}: |R| {g:.3}, Munt {theory:.3}, quasi-steady {:.3}", (1.0 - mach) / (1.0 + mach));
+            assert!((g - theory).abs() < 0.035, "M {mach} St {st}: {g} vs {theory}");
+        }
     }
 }
 
@@ -234,13 +284,45 @@ fn steepening_follows_fubini() {
     }
 }
 
+/// What rides on a big wave is moved, not eaten: theory takes nothing from it
+/// (a first-order scheme took 5 dB at 4 kHz here).  And the steepening never
+/// gives out more than it got, whatever comes.
+#[test]
+fn steepening_leaves_small_waves_alone() {
+    for bias in [2e4, -1e4] {
+        for (f, most) in [(1000.0, 0.02), (2000.0, 0.1), (4000.0, 0.6)] {
+            let mut st = Steepener::new(16);
+            let g = through(f, |x| (st.step((bias + 100.0 * x) as f32, 2.5e-5, 0.0) as f64 - bias) / 100.0);
+            let db = 20.0 * g.log10();
+            println!("on {bias} Pa, {f} Hz: {db:.3} dB");
+            assert!(db < 0.01 && db > -most, "{f} Hz on {bias} Pa: {db} dB");
+        }
+    }
+    let mut rng = v2_base::dsp::Rng::new(3);
+    for (pulse, noise) in [(0.0, 3e2), (0.0, 3e3), (0.0, 3e4), (3e4, 0.0), (3e4, 3e2), (6e4, 3e3), (-3e4, 3e3)] {
+        for lam in [3e-6f32, 1e-5, 3e-5, 1e-4] {
+            let mut st = Steepener::new(24);
+            let (mut a, mut b, mut top, mut most) = (0.0, 0.0, 0.0f64, 0.0f64);
+            for i in 0..100000 {
+                let t = (i % 480) as f64 / 480.0;
+                let x = if i < 99000 { pulse * (t * 80.0).min(1.0) * (-10.0 * t).exp() + noise * (rng.uniform() - 0.5) } else { 0.0 };
+                let y = st.step(x as f32, lam, 0.0) as f64;
+                (a, b) = (a + x * x, b + y * y);
+                (top, most) = (top.max(x.abs()), most.max(y.abs()));
+            }
+            assert!(b <= a * (1.0 + 1e-6), "pulse {pulse} noise {noise} lam {lam}: energy x {}", b / a);
+            assert!(most < 1.1 * top, "pulse {pulse} noise {noise} lam {lam}: crest {top} -> {most}");
+        }
+    }
+}
+
 /// Kirchhoff's wall attenuation, alpha = sqrt(omega nu / 2) / (r c) x 1.45.
 #[test]
 fn wall_loss() {
     let (r, len, t) = (0.02, 2.0, 700.0);
     let c = sound(t);
     let nu = 1.85e-5 * (t / 298.0f64).powf(0.7) / (P_ATM / (R_GAS * t));
-    for f in [1000.0, 2500.0, 6000.0] {
+    for f in [60.0, 125.0, 250.0, 500.0, 1000.0, 2500.0, 6000.0] {
         let mut l = Line::new(&LineSpec { length: len, area: PI * r * r, wall_radius: r, roughness: 1.0, t0: t, crest: 0.0 }, SR);
         let g = through(f, |x| {
             let (_, b) = l.arrive();
@@ -250,7 +332,7 @@ fn wall_loss() {
         let theory = 8.686 * (PI * f * nu).sqrt() / (r * c) * 1.45 * len;
         let got = -20.0 * g.log10();
         println!("{f} Hz: {got:.3} dB, Kirchhoff {theory:.3}");
-        assert!((got / theory - 1.0).abs() < 0.35, "{f}: {got} vs {theory}");
+        assert!((got / theory - 1.0).abs() < 0.25, "{f}: {got} vs {theory}");
     }
 }
 

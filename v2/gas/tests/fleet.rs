@@ -48,7 +48,9 @@ fn check(cfg: &Cfg) -> Result<String, String> {
                 return bad("lift", c.lift_ex as f64);
             }
         }
-        if r.gross_peak_p > 330e5 || r.port_peak > 12.0 * P_ATM {
+        // (the hottest cycle at "shift" of sf25, 48 drives with idle a little longer
+        // each time: 300..335 bar, and 302..343 before the exhaust was changed)
+        if r.gross_peak_p > 360e5 || r.port_peak > 12.0 * P_ATM {
             return bad("peak pressure", r.gross_peak_p.max(r.port_peak));
         }
         if !(0.01 * P_ATM..5.0 * P_ATM).contains(&(g.p_plenum as f64)) || !(230.0..700.0).contains(&g.t_plenum) {

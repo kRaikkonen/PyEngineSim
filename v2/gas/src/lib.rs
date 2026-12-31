@@ -17,6 +17,7 @@ pub mod nodes;
 pub mod noise;
 pub mod sizes;
 pub mod thermo;
+pub mod warmth;
 
 use cams::Valvetrain;
 use cylinder::{Build, Chamber, Common, Geometry, Side};
@@ -59,8 +60,6 @@ pub struct Gas {
     /// the same, summed since the last control update
     blown: Vec<[f64; 2]>,
     port_t: Vec<f64>,
-    /// one over the mean temperature at the valve: smoothed, step per sample
-    inv_t: Vec<[f64; 2]>,
     ex_side: Vec<Side>,
     in_side: Vec<Side>,
     m_ex: Vec<f64>,
@@ -151,8 +150,7 @@ impl Gas {
             heat: vec![[0.0; 2]; rig.ports],
             blown: vec![[0.0; 2]; rig.ports],
             port_t: vec![T_AMB; rig.ports],
-            inv_t: vec![[1.0 / T_AMB, 0.0]; rig.ports],
-            ex_side: vec![side; rig.ports],
+            ex_side: vec![Side { it: 1.0 / warmth::T_REF, ..side }; rig.ports],
             in_side: vec![Side { air: 1.0, ..side }; rig.ports],
             m_ex: vec![0.0; rig.ports],
             m_in: vec![0.0; rig.ports],
@@ -198,10 +196,7 @@ impl Gas {
             // at full flow, a third of the excess over the wall at idle.
             let share = (h[1] / (self.sizes.rated / self.port_t.len() as f64)).max(1e-3);
             let wall = T_AMB.max(self.port_wall).min(t);
-            // slow, and gliding: it scales every pulse
-            let i = &mut self.inv_t[p];
-            i[0] += 0.08 * (1.0 / t - i[0]);
-            i[1] = (i[0] - self.ex_side[p].it) / n;
+            self.exhaust.net.source_t[p] = t;
             self.port_t[p] = wall + (t - wall) * thermo::exp_fast(-0.13 * thermo::pow_fast(share, -0.3));
         }
         self.exhaust.control(&self.port_t, &bus.boost, bus.ecu.exhaust_valve as f64, n);
@@ -275,7 +270,6 @@ impl Gas {
             let w = &self.exhaust.net.waves;
             self.ex_side[p].p = P_ATM + 2.0 * w.inc[e];
             self.ex_side[p].z = w.z[e];
-            self.ex_side[p].it += self.inv_t[p][1];
             let e = self.intake.port_end[p];
             let w = &self.intake.net.waves;
             self.in_side[p].p = P_ATM + 2.0 * w.inc[e];

@@ -34,6 +34,10 @@ synthesisers that failed him.
   firing frequency", no EQ, no drawn pulse, no per-car gain.
 - **Levels are physical** (units in `base/src/bus.rs`); balance between
   sources comes out of the physics, and only the output stage does playback.
+- **One thing is not on the car: the street** it is heard in from behind (house
+  fronts 9 and 12.5 m to the sides, 40 % built; stands for a formula car).
+  Single echoes from geometry in `voice/src/scene.rs`, no reverb effect, no
+  feedback.  Cabin and engine bay do not get it.
 - **Nothing steps.** Whatever is recomputed slower than once a sample glides.
   Block-rate updates must leave no line in the spectrum at any multiple of
   the update rate.
@@ -65,6 +69,10 @@ travelling-wave ducts. Exhaust: primaries (length, equality, `header_unequal_m`,
 bank joining or crossover, resonator, silencer by `muffler_type`, volume and
 `exhaust_openness`, flap, tail pipe, megaphone, mouth radiation. Intake:
 valves, runner, plenum or individual throttles, plate, airbox or pod, mouth.
+A lift switch is per cylinder, in or out, latched on the base circle, and acts
+only on the side that has two lobes; phaser ranges are per side.  Lines carry
+VOLUME, not mass, across temperature steps (`gas/src/warmth.rs`): sound is too
+fast for the wall to follow it.
 Finite-amplitude steepening, temperature-dependent speed of sound, wall losses,
 flow noise that belongs to the flow (so it breathes with the pulses). Unburnt
 fuel can light in the hot exhaust: that is what a crackle is.
@@ -102,3 +110,5 @@ In the cabin, structure-borne sound (mount / strut / hanger force → body panel
 ## 3. Budget
 One core of the desktop (i9-13900K), V12, 48 kHz, release build:
 gas ≤ 12 %, metal ≤ 6 %, boost + ecu ≤ 2 %, voice ≤ 3 % of real time.
+Missed since 2026-12-31: gas takes 14-15 % on a V12, V10 or big V8 (second-order
+steepening, mouth and box-rim losses, volume-true pipes).
