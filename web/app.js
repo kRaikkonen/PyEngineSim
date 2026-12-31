@@ -118,6 +118,7 @@ $('mix').onclick = () => { faders(); $('mixer').showModal(); };
 $('flat').onclick = () => { S.layers = [0, 0, 0, 0]; S.volume = 1; keep(); worker.postMessage({ layers: S.layers, volume: 1 }); faders(); };
 $('lang').onclick = () => { S.lang = S.lang === 'zh' ? 'en' : 'zh'; W = WORDS[S.lang]; keep(); words(); faders(); };
 for (const d of document.querySelectorAll('dialog')) d.addEventListener('click', (e) => { if (e.target === d) d.close(); });
+for (const d of document.querySelectorAll('dialog')) d.addEventListener('close', () => setTimeout(() => document.activeElement?.blur()));
 
 function words() {
   document.documentElement.lang = S.lang;
