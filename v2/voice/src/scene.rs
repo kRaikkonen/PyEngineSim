@@ -478,6 +478,9 @@ impl Scene {
                 let around = |edge: P3| (dist(s, edge) + dist(edge, p.ear) - r).max(0.0);
                 let mag = |f: f64| {
                     let mut g = 10f64.powf(-air_db(f) * r / 20.0);
+                    if matches!(feed, Feed::Intake | Feed::AtIntake) {
+                        g *= nose(f, cfg, rig);
+                    }
                     if let Some((a, dir)) = mouth_of {
                         let cos = to[0] * dir[0] + to[1] * dir[1] + to[2] * dir[2];
                         g *= mouth(f, a, cos);
@@ -532,7 +535,8 @@ impl Scene {
                 let aside = Shape::fit(
                     |f: f64| {
                         if let Some((a, dir)) = mouth_of {
-                            return mouth(f, a, dir[0].abs());
+                            let n = if matches!(feed, Feed::Tip(_)) { 1.0 } else { nose(f, cfg, rig) };
+                            return n * mouth(f, a, dir[0].abs());
                         }
                         match feed {
                             // out under the sill
@@ -677,6 +681,19 @@ fn lid(f: f64, body: Body) -> f64 {
 fn intake_radius(cfg: &Cfg, rig: &Rig) -> f64 {
     let flow = rig.swept_total() * cfg.redline_rpm / 120.0 * (1.0 + cfg.boost_bar);
     (flow / 50.0 / std::f64::consts::PI).sqrt().clamp(0.02, 0.15)
+}
+
+/// Amplitude that is left of a snorkel's sound once it is out of the car's nose.
+/// On a road car the snorkel does not end in the open: it draws from behind the
+/// grille or out of a wing, past the lock carrier, a liner and foam.  Estimate,
+/// 2-6 dB low down and 5-12 dB above 1 kHz; taken 4 and 9, because Leo heard the
+/// intakes as too loud.  An open cone, a race box or a trumpet has none of it.
+pub fn nose(f: f64, cfg: &Cfg, rig: &Rig) -> f64 {
+    if rig.body != Body::Car || cfg.intake_filter == "pod" || !cfg.has_cat {
+        return 1.0;
+    }
+    let x = (f / 500.0).powi(2);
+    0.35 + (0.63 - 0.35) / (1.0 + x)
 }
 
 fn intake_dir(rig: &Rig, cfg: &Cfg) -> P3 {

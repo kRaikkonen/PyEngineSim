@@ -192,6 +192,9 @@ impl Cabin {
                 let build = if bay && rig.body != Body::Aircraft { 1.58 } else { 1.0 };
                 let mag = |f: f64| {
                     let mut g = build / r * 10f64.powf(-partition(f, m, trim, holes) / 20.0);
+                    if matches!(feed, Feed::Intake | Feed::AtIntake) {
+                        g *= crate::scene::nose(f, cfg, rig);
+                    }
                     if let Feed::Tip(k) = feed {
                         // the mouths point away from the car
                         let t = &rig.tips[k];
@@ -213,12 +216,12 @@ impl Cabin {
         let channel = (cfg.sound_channel_lo_hz > 0.0).then(|| {
             let (lo, hi) = (cfg.sound_channel_lo_hz, cfg.sound_channel_hi_hz.max(cfg.sound_channel_lo_hz * 1.4));
             // a membrane (or a soundboard) between the plenum and the pipe
-            // lets a tenth of the pressure by in its band (-20 dB, range -12
-            // to -30: not published); the pipe then is a piston of its own
+            // lets a part of the pressure by in its band (-25 dB, range -12
+            // to -30: not published; the lower half on Leo's word); the pipe then is a piston of its own
             // bore, p = rho w S u / (2 pi r) with u = p / (rho c)
             let mid = (lo * hi).sqrt();
             let bore = std::f64::consts::FRAC_PI_4 * (cfg.sound_channel_d_mm * 1e-3).powi(2) * cfg.sound_channel_ducts;
-            let g = 0.1 * 2.0 * std::f64::consts::PI * mid / C_AIR * bore
+            let g = 0.056 * 2.0 * std::f64::consts::PI * mid / C_AIR * bore
                 / (2.0 * std::f64::consts::PI * cfg.sound_channel_ear_m.max(0.2));
             let band = [Biquad::highpass(lo, 0.7, sr), Biquad::lowpass(hi, 0.7, sr)];
             Channel { band, rest: band, gain: g as f32 }

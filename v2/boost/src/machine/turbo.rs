@@ -545,7 +545,13 @@ impl TurboSet {
         out.mono = self.accel * (0.25 / std::f32::consts::PI);
         match self.blow_off {
             // back in the inlet pipe half of it runs on towards the wheel
-            BlowOff::Recirculating => out.wheel += std::f32::consts::FRAC_1_SQRT_2 * self.vent_jet.run(noise[2]),
+            // ... and some gets out through the valve's plastic body and the
+            // rubber hoses, right into the engine bay (-22 dB, estimate 15-30)
+            BlowOff::Recirculating => {
+                let jet = self.vent_jet.run(noise[2]);
+                out.wheel += std::f32::consts::FRAC_1_SQRT_2 * jet;
+                out.casing += 0.08 * jet;
+            }
             // the valve's body and trumpet hide a third of the jet
             BlowOff::Atmospheric => out.vent = 0.7 * self.vent_jet.run(noise[2]),
             BlowOff::None => {}
@@ -743,9 +749,12 @@ impl TurboSet {
 
         // --- levels of what is heard, and the way to the next tick ---------------
         if look {
-            // 5e-6 of the lost power radiates (a separated wheel is a dipole
-            // at M ~0.5: 1e-6..1e-5; in the inlet pipe that is ~135 dB)
-            let stall2 = 5e-6 * PA2_PER_W * self.stall.to(stalled);
+            // a part of the lost power radiates.  A separated wheel is a dipole
+            // at M ~0.5, which allows 1e-6..1e-3; the recorded 2JZ, whose flutter
+            // is for 0.3 s as loud at 2-8 kHz as full load was, asks for the
+            // upper half (at 5e-6 ours was 20-30 dB short).  In the inlet
+            // pipe it makes some 145 dB; surge is measured at 150 and more
+            let stall2 = 2e-4 * PA2_PER_W * self.stall.to(stalled);
             // tip-clearance noise is a hump at about half the blade frequency;
             // a stalled wheel's big eddies are slower
             let e2 = stall2 + bb_in;

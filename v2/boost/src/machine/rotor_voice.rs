@@ -18,8 +18,19 @@ const W_INLET: f64 = 1.0e-4;
 const W_CASING: f64 = 2.0e-5;
 /// Share of the inlet's power in the blade tones (0.2-0.5 below sonic tips)
 const TONE_SHARE: f64 = 0.30;
-/// Residual imbalance of a 50 mm rotor, kg m (0.05-0.5 g mm)
-const IMBALANCE: f64 = 1.5e-7;
+/// The blade tones of a car's wheel over those of B&H's industrial machine
+/// (power).  Set by a recorded 2JZ with a 7675: its whistle stands 19-23 dB under
+/// the third order at 5900-6200 rpm, 16 dB clear of what is round it; without
+/// this ours stood 38 dB under it over the open bay.  In the inlet pipe it makes
+/// some 135 dB, turbo inlets are measured at 130-150.  The rushing part, which
+/// the recording does not have so loud, stays as it was.
+const WHISTLE: f64 = 25.0;
+/// ... through housing, charge pipes and hoses, of which B&H's 0.8e-4 has the
+/// pipework and `W_CASING` has not (range 1-16)
+const WHISTLE_CASE: f64 = 5.0;
+/// Residual imbalance of a 50 mm rotor, kg m (0.05-0.5 g mm): the first-order
+/// whine of a road turbo, 1-3 kHz.  The upper half, so that it can be heard.
+const IMBALANCE: f64 = 4.0e-7;
 
 /// Steps of one turn in the table of a wheel's waveforms.  The highest tone,
 /// twice the blade order, still has 70 steps to a period (28 on an aero
@@ -91,8 +102,8 @@ impl RotorVoice {
         RotorVoice {
             blades,
             unit: pa_at_1m(1.0) * std::f64::consts::SQRT_2,
-            to_inlet: W_INLET.sqrt() as f32,
-            to_casing: W_CASING.sqrt() as f32,
+            to_inlet: (W_INLET * WHISTLE).sqrt() as f32,
+            to_casing: (W_CASING * WHISTLE_CASE).sqrt() as f32,
             turn,
             imbalance,
             phase: TURN as f64 * rng.uniform(),
