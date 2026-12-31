@@ -77,7 +77,7 @@ impl Character {
         };
         let electronic = fuel == FuelSystem::Electronic;
         let race = c.straight_cut && !c.has_cat;
-        let direct = matches!(c.injection.as_str(), "direct" | "dual" | "piezo");
+        let direct = c.direct_injection();
         let formula = rig.body == Body::Formula;
         // (a lift switch alone is older than that: VTEC is of 1989)
         let modern = electronic && (direct || c.has_phaser() || formula);
@@ -110,10 +110,7 @@ impl Character {
         };
         let crackle = if strength < 0.03 { Crackle::None } else { crackle };
 
-        let flap = c.muffler_valve_rpm > 0.0
-            || (modern && c.has_cat && car && !race && open >= 0.55 && c.vehicle_mass < 2300.0
-                // small port-injected engines are from before they were common
-                && litres > if direct { 1.9 } else { 3.0 });
+        let flap = c.muffler_valve_rpm > 0.0 || (car && c.exhaust_flap());
 
         // An idling engine has to indicate what its friction, pumps and
         // alternator take: 1.3-1.8 bar gross IMEP warm.  At the 33-36 % a late

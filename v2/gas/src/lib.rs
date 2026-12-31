@@ -15,6 +15,7 @@ pub mod line;
 pub mod net;
 pub mod nodes;
 pub mod noise;
+pub mod shell;
 pub mod sizes;
 pub mod thermo;
 pub mod warmth;

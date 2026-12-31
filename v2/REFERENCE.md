@@ -133,6 +133,56 @@ or an estimate. Section = full load, one gear, seen from behind unless noted.
 | cabin at full load | 72-80 dB(A) | 85-95 dB(A) | 110-125 at the roll hoop | firm for the Aventador (91) |
 | lines at update rates (60, 94, 187.5, 375 ... Hz) | under 3 dB over the floor | same | same | firm: nothing on a car makes them |
 
+## 4a. Fours: published figures that owe nothing to our recordings
+
+Sections 2 and 4 rest for road cars on ONE recording, a tuned 2JZ six behind a
+big single turbo.  It says nothing about a four.  These do.  S = sourced, D =
+derived from a source, N = looked for and not found.
+
+| what | 2000 | 3000 | 4500 | 6000 rpm | per 1000 rpm | standing |
+|---|---|---|---|---|---|---|
+| tail pipe, 0.5 m at 45 deg, full load, dB(A) | 87 | 92 | 99.5 | 107 | 5 | S [A]; a ceiling for a mass-market car, not a measurement |
+| intake mouth, 0.1 m, full load, dB(A) | 95 | 100 | 107.5 | 115 | 5 | S [A], ceiling; a measured four reached about 120 at the inlet by 5000 [B] |
+| cabin, full load, dB(A) | 60 / 64 | 65 / 68 | 72.5 / 73 | 80 / - | 5 / 3.75 | S [A] ceiling / [B] measured, second gear |
+| cabin at closed throttle | 10 under | 10 | 10 | 10 | | S [A] |
+| engine at 1 m, full load, dB(A), bore 81 mm | 74 | 83 | 92 | 98 | 50 log N | S, Ricardo's regression (metal/examples/levels.rs, DOT-HS-805-832); 50 log N also [E] |
+| exhaust and intake, any petrol engine | | | | | 45 log N (= 5.4) | S [E] |
+| free second-order force of an in-line four, 0.45 kg pistons, stroke 77 mm, N | 880 | 1990 | 4470 | 7940 | n^2 | D: 4 m r w^2 r/l; balance shafts take some 90 %, a boxer has none |
+| cycles: COV of peak pressure, % | 6.8 | 6.6 | 7.2 | 7.6 | | S [F], NA 1.6 four, 10 bar; 8-10 at 3 bar |
+| cycles: COV of IMEP, % | 0.75 at 12 bar, 1.64 at 18 bar | | | | | S [G], a production turbo engine, abstract only |
+
+| what | figure | standing |
+|---|---|---|
+| tail pipe by order, 0.5 m, dB lin | order 2 under 120 / 100 / 115 at low / middle / high speed, every other order under 105 / 95 / 105: the rest lies 5-15 dB below order 2 | S [A], ceilings |
+| pass-by at 7.5 m, dB(A) | exhaust 69, engine 69, tyres 68, intake 63, gearbox 60, together 74 | S [A], a car that meets 74 |
+| any order in the cabin | at least 3 dB under the total [A]; order 2 mostly over 5 under, equal to it only at the 3200-3750 rpm boom [B] | S |
+| order 2 in the cabin, 2000 to 6000 rpm | rises some 40 dB (torque rod or conventional mounts), read off the plot | S [D]; one car, weighting not stated |
+| what the cabin hears | the intake is a main source; orders 3, 3.25 .. 5, 6 all visible | S [B] |
+| body, fore and aft against up and down | P/F 6.7 dB lower over 30-300 Hz, 10 over 30-170 | S [D], fig. 9 |
+| mounts of a transverse four | 156 + 105 + 168 N/mm under 169 kg: 8.0 Hz; roll 12.5-13.4 Hz | S [H] |
+| full throttle inside, dB(A) (a mean of peaks) | Golf R 74-76, Civic Type R 88, Civic Si 83, Civic 78 | S [C], quoted by dealers and a forum |
+| idle inside, dB(A) | Golf R 39, Type R 43, Civic 38 | S [C] |
+| measured tail-pipe order spectra or 1/3 octaves with an absolute scale; FEV's scatter band; Anderton's or Challen's constant for petrol at 1 m; cylinder-to-cylinder IMEP spread; homologation figures of the fleet's cars | - | N |
+
+[A] Harrison, Vehicle Refinement (2004), ch. 1: https://booksite.elsevier.com/samplechapters/9780750661294/9780768015058.PDF
+[B] Wu et al., SpringerPlus 5:1366 (2016): https://d-nb.info/1113932120/34
+[C] Car and Driver by way of https://compare.doralvw.com/comparison/253746 and https://compare.vwofnpr.com/comparison/298163
+[D] Honda R&D Technical Review 17-2 (2005) p. 90: https://global.honda/en/technical-review/PDF/017-2/017-2_90e.pdf
+[E] EPA NTID 300.13 (1971), app. C.3: https://nepis.epa.gov/Exe/ZyPURL.cgi?Dockey=91019HP7.TXT
+[F] MECCA 01/2018, fig. 1: https://ojs.cvut.cz/ojs/index.php/MECCA/article/view/6841/6026
+[G] https://www.sciencedirect.com/science/article/pii/S0016236126026529 (abstract)
+[H] https://www.extrica.com/article/24549
+
+The audit gives every four the rows "4: ..." for them (`FOURS` in
+tools/v2_audit.py; the room round each figure is an estimate: a sports car may
+stand 6 dB over a family car's ceiling at the tail pipe, 8 in the cabin).
+Cycles and cylinders: `cargo run --release -p v2-voice --example spread -- ek9
+2000,6000`.  P/F: `--example pf`.
+
+What follows for the older targets: for a four, "energy above 2 kHz" and "half
+orders between" in section 4 have no source of their own.  Order 2 leading, the
+other orders 5-15 dB below it and 5 dB per 1000 rpm have.
+
 ## 5. The audit
 
 `python tools/v2_audit.py aven,a3` puts cars through these targets (six cars in

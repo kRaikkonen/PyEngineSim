@@ -72,7 +72,9 @@ valves, runner, plenum or individual throttles, plate, airbox or pod, mouth.
 A lift switch is per cylinder, in or out, latched on the base circle, and acts
 only on the side that has two lobes; phaser ranges are per side.  Lines carry
 VOLUME, not mass, across temperature steps (`gas/src/warmth.rs`): sound is too
-fast for the wall to follow it.
+fast for the wall to follow it.  The chambers of a reflective silencer also ring
+sideways (`gas/src/shell.rs`: cross modes, solved with the two tubes' mouths);
+a packed box does not, the wool takes it within one crossing.
 Finite-amplitude steepening, temperature-dependent speed of sound, wall losses,
 flow noise that belongs to the flow (so it breathes with the pulses). Unburnt
 fuel can light in the hot exhaust: that is what a crackle is.
@@ -106,6 +108,9 @@ the listener (chase / cabin / engine bay), the loudness of playback, the C ABI,
 the Python door, the offline renderer, the measuring tools.
 In the cabin, structure-borne sound (mount / strut / hanger force → body panels
 → air) and airborne sound (through firewall, floor, glass) are separate paths.
+The engine bay of a road car is a space (`voice/src/bay.rs`): block, header and
+manifold walls sound into a box with modes, absorption and six openings, and are
+heard through those; the cabin's bulkhead stands in the same field.
 
 ## 3. Budget
 One core of the desktop (i9-13900K), V12, 48 kHz, release build:

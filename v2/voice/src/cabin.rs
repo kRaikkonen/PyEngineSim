@@ -12,6 +12,7 @@
 //! scale: 91 dB(A) in an Aventador (Car and Driver, 2012), mid 70s in a
 //! family hatchback.
 
+use crate::bay::{Bay, Space};
 use crate::scene::{dist, one_pole, sources, Ears, Feed, C_AIR, INTAKE, LAYERS, METAL};
 use crate::shape::{Shape, Tap};
 use crate::shell::Shell;
@@ -35,8 +36,16 @@ struct Channel {
     gain: f32,
 }
 
+/// What stands in front of the bulkhead, and its way from there to each ear.
+struct Wall {
+    bay: Bay,
+    ring: Vec<[f32; 2 * LAYERS]>,
+    tap: [[Tap; 2]; 2],
+}
+
 pub struct Cabin {
     ways: Vec<Way>,
+    wall: Option<Wall>,
     pub shell: Shell,
     channel: Option<Channel>,
     /// glass and dash send the sound back once more, a few ms later
@@ -151,8 +160,29 @@ impl Cabin {
             .flat_map(|(f, s)| ears.iter().map(move |e| (*f, *s, *e)))
             .map(|(f, s, e)| len(s, door(f, s).0, e))
             .fold(f64::INFINITY, f64::min);
+        // the bay is a box: its walls send the sound round again.  At the
+        // bulkhead that comes to +4 dB (range 2-8) over a bare engine, which is
+        // what `isolation` was set with, so it stays the level; when it
+        // arrives, at which pitch and on which side is the bay's own
+        let wall = Space::new(cfg, rig).map(|s| {
+            let held: Vec<f64> = list.iter().filter(|(f, _)| s.holds(*f)).map(|(_, p)| dist(*p, firewall).max(0.5)).collect();
+            let level = 1.58 * (held.iter().map(|r| r.powi(-2)).sum::<f64>() / held.len() as f64).sqrt();
+            let through = Shape::fit(|f| 10f64.powf(-partition(f, 11.0, true, holes) / 20.0), sr);
+            let tap = [0, 1].map(|i: usize| {
+                [-0.35, 0.35].map(|x| {
+                    let d = [firewall[0] + x, firewall[1], firewall[2]];
+                    let side = (d[0] - ear[0]) / dist(d, ear);
+                    let own = if i == 0 { -side } else { side };
+                    // half the pressure squared through each half
+                    Tap::new((dist(d, ears[i]) + 0.5 - first) .max(0.0) / C_AIR * sr + 2.0, (1.0 + 0.2 * own) * 0.5f64.sqrt())
+                })
+            });
+            let n = tap.iter().flatten().map(|t| t.reach()).max().unwrap_or(8) + 1;
+            (Wall { bay: Bay::bulkhead(&s, &list, firewall, level, through, sr), ring: vec![[0.0; 2 * LAYERS]; n.next_power_of_two()], tap }, s)
+        });
         let ways = list
             .into_iter()
+            .filter(|(f, _)| !wall.as_ref().is_some_and(|(_, s)| s.holds(*f)))
             .map(|(feed, s)| {
                 let (d, m, trim) = door(feed, s);
                 let r = dist(s, d).max(0.5);
@@ -199,6 +229,7 @@ impl Cabin {
         let back = |m: f64, g: f64| Tap::new(m / C_AIR * sr + 1.0, g);
         Cabin {
             ways,
+            wall: wall.map(|w| w.0),
             shell: Shell::new(cfg, rig, sr),
             channel,
             echo: vec![[0.0; LAYERS]; ((2.2 / C_AIR * sr) as usize + 8).next_power_of_two()],
@@ -220,6 +251,16 @@ impl Cabin {
             w.ring[at & mask] = [x];
             out[w.layer][0] += w.tap[0].read(&w.ring, at, 0);
             out[w.layer][1] += w.tap[1].read(&w.ring, at, 0);
+        }
+        if let Some(w) = &mut self.wall {
+            let p = w.bay.at_wall(bus);
+            let mask = w.ring.len() - 1;
+            w.ring[at & mask] = std::array::from_fn(|k| p[k / LAYERS][k % LAYERS]);
+            for (l, o) in out.iter_mut().enumerate() {
+                for e in 0..2 {
+                    o[e] += w.tap[e][0].read(&w.ring, at, l) + w.tap[e][1].read(&w.ring, at, LAYERS + l);
+                }
+            }
         }
         if let Some(c) = &mut self.channel {
             let x = c.band[0].run(bus.gas.ac_plenum);
@@ -247,6 +288,10 @@ impl Cabin {
         for w in &mut self.ways {
             w.shape.clear();
             w.ring.fill([0.0]);
+        }
+        if let Some(w) = &mut self.wall {
+            w.bay.clear();
+            w.ring.fill([0.0; 2 * LAYERS]);
         }
         if let Some(c) = &mut self.channel {
             c.band = c.rest;

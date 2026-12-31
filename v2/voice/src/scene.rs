@@ -18,7 +18,9 @@
 //!   * air absorption (ISO 9613-1, 20 C, 50 %);
 //!   * behind a car on a road, what stands along it: see `Along`.
 
+use crate::bay::{Bay, Hears, Space};
 use crate::shape::{Shape, Tap};
+use crate::tail::Tail;
 use crate::View;
 use v2_base::rig::P3;
 use v2_base::{Body, Bus, Cfg, Rig};
@@ -40,7 +42,11 @@ pub enum Feed {
     Screamer,
     Intake,
     AtIntake,
+    /// the whole engine as one point
     Block,
+    /// ... or by side, and what shakes as a whole: see faces.rs
+    Face(usize),
+    Shake,
     HeaderShell,
     IntakeShell,
     PipeShell,
@@ -66,6 +72,8 @@ impl Feed {
             Feed::Intake => b.gas.intake,
             Feed::AtIntake => b.boost.at_intake,
             Feed::Block => b.metal.block,
+            Feed::Face(k) => b.metal.face[k],
+            Feed::Shake => b.metal.block - b.metal.face.iter().sum::<f32>(),
             Feed::HeaderShell => b.metal.header_shell,
             Feed::IntakeShell => b.metal.intake_shell,
             Feed::PipeShell => b.metal.pipe_shell,
@@ -175,15 +183,12 @@ struct Path {
     /// the road's reflection loses its top
     dull: f32,
     dull_a: f32,
-    /// as it leaves, dulled, dulled and without its bottom, to the sides
+    /// as it leaves, dulled, into the car's tail, to the sides
     ring: Vec<[f32; 4]>,
     direct: [Tap; 2],
     road: [Tap; 2],
-    /// a tail pipe's sound that goes up to the bumper's underside first
-    under: Option<[Tap; 2]>,
-    /// ... which a sheet of half a metre does only to waves shorter than it
-    floor: f32,
-    floor_a: f32,
+    /// a tail pipe's sound off bumper, floor, axle and edges
+    tail: Option<Tail>,
     /// the same source as the street to the left and right hears it: past the
     /// car's flanks, not over its tail
     aside: Shape,
@@ -197,6 +202,8 @@ struct Path {
 pub struct Scene {
     paths: Vec<Path>,
     at: usize,
+    /// the engine bay, for what sits in it
+    bay: Option<Bay>,
     /// what stands along the road (behind the car only)
     street: Option<Street>,
 }
@@ -437,7 +444,8 @@ impl Scene {
         let right: P3 = [p.look[1], -p.look[0], 0.0];
         let ears: [P3; 2] = [-0.0875, 0.0875].map(|h| [p.ear[0] + right[0] * h, p.ear[1] + right[1] * h, p.ear[2]]);
         let edge = body_edge(rig, cfg);
-        let src = sources(cfg, rig);
+        let whole = sources(cfg, rig);
+        let src = crate::faces::spread(whole.clone(), cfg, rig);
         // the nearest arrival defines time zero: the flight everything shares
         // would only be heard as a lazy throttle
         let first = src
@@ -445,13 +453,23 @@ impl Scene {
             .flat_map(|(_, s)| ears.iter().map(|e| dist(*s, *e)))
             .fold(f64::INFINITY, f64::min);
 
+        // The bay mixes what the engine's sides give off before it lets it out, so
+        // into it goes the engine as one; the sides are heard where one looks at them
+        let space = if view == View::Cabin { None } else { Space::new(cfg, rig) };
+        let bay = space.as_ref().map(|s| {
+            Bay::outside(s, view, &Hears { ears, mid: p.ear, right, width: p.width, near: p.near, first, edge, sources: &whole }, sr)
+        });
+        // over the open bay the straight way is as it was; the field comes on top
+        let shut = |f: Feed| view == View::Chase && space.as_ref().is_some_and(|s| s.holds(f));
+
         let rightmost = src.iter().map(|(_, s)| s[0]).fold(f64::NEG_INFINITY, f64::max);
         let paths = src
             .into_iter()
+            .filter(|(f, _)| !shut(*f))
             .map(|(feed, s)| {
                 let r = dist(s, p.ear);
                 let to: P3 = std::array::from_fn(|i| (p.ear[i] - s[i]) / r);
-                let bay = matches!(feed, Feed::Block | Feed::HeaderShell | Feed::IntakeShell | Feed::Casing);
+                let bay = matches!(feed, Feed::Block | Feed::Face(_) | Feed::Shake | Feed::HeaderShell | Feed::IntakeShell | Feed::Casing);
                 let mouth_of = match feed {
                     Feed::Tip(k) => Some((rig.tips[k].radius, rig.tips[k].dir)),
                     Feed::Intake | Feed::AtIntake => Some((intake_radius(cfg, rig), intake_dir(rig, cfg))),
@@ -539,18 +557,20 @@ impl Scene {
                 let image = [s[0], s[1], -s[2]];
                 let direct = [tap(s, 0, 1.0), tap(s, 1, 1.0)];
                 let road = [tap(image, 0, 0.95), tap(image, 1, 0.95)];
-                // The mouth sits under the bumper, some 14 cm below a hard
-                // underside 30-60 cm deep: part of the sound goes up to it,
-                // down to the road and up again (an image of the image; 0.45
-                // of the pressure, range 0.3-0.7).  It is what keeps a real
-                // tail pipe from being a point over a mirror, with one deep
-                // hole near 600 Hz and a nasal hump between that and the next.
-                let under = (view == View::Chase && rig.body == Body::Car && matches!(feed, Feed::Tip(_))).then(|| {
-                    let deep = [s[0], s[1], -(s[2] + 2.0 * 0.14)];
-                    [tap(deep, 0, 0.45), tap(deep, 1, 0.45)]
-                });
+                // the car's own tail round the mouth
+                let tail = match feed {
+                    Feed::Tip(k) if view == View::Chase => {
+                        let straight = [0, 1].map(|e: usize| {
+                            let (d, side) = gain(s, ears[e]);
+                            let own = if e == 0 { -side } else { side };
+                            ((d - first) / C_AIR * sr + 2.0, (1.0 + p.width * own) / d.max(p.near))
+                        });
+                        Tail::new(rig, s, rig.tips[k].radius, straight, sr)
+                    }
+                    _ => None,
+                };
                 let across = ((rightmost - s[0]) / C_AIR * sr).round() as usize;
-                let n = road.iter().chain(under.iter().flatten()).chain(&direct).map(|t| t.reach()).max().unwrap_or(8).max(across) + 1;
+                let n = road.iter().chain(&direct).map(|t| t.reach()).max().unwrap_or(8).max(across).max(tail.as_ref().map_or(0, |t| t.reach())) + 1;
                 Path {
                     feed,
                     layer: feed.layer(),
@@ -560,9 +580,7 @@ impl Scene {
                     ring: vec![[0.0; 4]; n.next_power_of_two()],
                     direct,
                     road,
-                    under,
-                    floor: 0.0,
-                    floor_a: one_pole(340.0, sr),
+                    tail,
                     aside,
                     across,
                 }
@@ -578,7 +596,7 @@ impl Scene {
             // sound is up to 4 m further on, a few ms in returns of 40 and more
             Street::new(w, 3.0, first, p.width, sr)
         });
-        Scene { paths, at: 0, street }
+        Scene { paths, at: 0, bay, street }
     }
 
     #[inline]
@@ -592,18 +610,20 @@ impl Scene {
             let x = p.shape.run(raw);
             p.dull += p.dull_a * (x - p.dull);
             let mask = p.ring.len() - 1;
-            p.floor += p.floor_a * (p.dull - p.floor);
             let out_to = if self.street.is_some() { p.aside.run(raw) } else { 0.0 };
-            p.ring[at & mask] = [x, p.dull, p.dull - p.floor, out_to];
+            p.ring[at & mask] = [x, p.dull, p.tail.as_mut().map_or(0.0, |t| t.feed(raw)), out_to];
             aside[p.layer] += p.ring[at.wrapping_sub(p.across) & mask][3];
             for e in 0..2 {
                 out[p.layer][e] += p.direct[e].read(&p.ring, at, 0) + p.road[e].read(&p.ring, at, 1);
             }
-            if let Some(u) = &p.under {
+            if let Some(t) = &p.tail {
                 for e in 0..2 {
-                    out[p.layer][e] += u[e].read(&p.ring, at, 2);
+                    out[p.layer][e] += t.read(&p.ring, at, 2, e);
                 }
             }
+        }
+        if let Some(b) = &mut self.bay {
+            b.step(bus, &mut out, &mut aside);
         }
         if let Some(s) = &mut self.street {
             s.step(aside, at, &mut out);
@@ -616,8 +636,13 @@ impl Scene {
             p.shape.clear();
             p.aside.clear();
             p.dull = 0.0;
-            p.floor = 0.0;
+            if let Some(t) = &mut p.tail {
+                t.clear();
+            }
             p.ring.fill([0.0; 4]);
+        }
+        if let Some(b) = &mut self.bay {
+            b.clear();
         }
         if let Some(s) = &mut self.street {
             s.clear();
@@ -696,6 +721,8 @@ mod tests {
         let (c, r) = car("a3");
         let mut s = Scene::new(&c, &r, View::Chase, sr);
         s.street = None;
+        // the straight way and the mirror; the rest is tested in tail.rs
+        s.paths.iter_mut().for_each(|p| p.tail = None);
         let p = place(View::Chase, &r);
         let t = r.tips[0].pos;
         let (d, g) = (dist(t, p.ear), dist([t[0], t[1], -t[2]], p.ear));

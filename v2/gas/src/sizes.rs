@@ -19,7 +19,7 @@ pub enum Header {
 }
 
 /// One silencer box.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BoxKind {
     /// perforated tube through packing
     Packed,
@@ -32,6 +32,8 @@ pub struct Silencer {
     pub kind: BoxKind,
     /// gas volume inside the shell (m^3)
     pub volume: f64,
+    /// an open flap leads part of the gas past it (`silencer_volume`)
+    pub past: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -78,6 +80,8 @@ pub struct Sizes {
     pub snorkel_area: f64,
     pub pod: bool,
     pub ram: bool,
+    /// side-branch resonators on the ducts before and behind the airbox
+    pub resonators: bool,
 }
 
 /// Exhaust gas speed a system is laid out for at rated power (m/s).  Text
@@ -163,7 +167,13 @@ impl Sizes {
             .collect();
         let mut primary = vec![nominal; rig.ports];
         if !rig.stubs {
-            for group in groups.iter().flatten() {
+            // A four's two pairs (1-4, 2-3) both straddle the middle of the
+            // engine: that is where they merge, and all four are measured from
+            // there.  (Only a pair's own two pipes have to be alike for the
+            // half orders to go; the outer pair stays a little longer.)
+            let four = !turbo && header == Header::Stepped && rig.banks == 1 && per == 4;
+            let sets: Vec<&Vec<usize>> = if four { collectors.iter().collect() } else { groups.iter().flatten().collect() };
+            for group in sets {
                 // The outlet is in the middle of a turbo manifold, at the
                 // rear of a header that leads under the car.  What the
                 // packaging does not equalise, stays as distance along the
@@ -171,6 +181,8 @@ impl Sizes {
                 let x: Vec<f64> = group.iter().map(|p| rig.axial[port_cyl(rig, *p)]).collect();
                 let out = if turbo {
                     x.iter().sum::<f64>() / x.len() as f64 + 0.12 * bore
+                } else if four {
+                    x.iter().sum::<f64>() / x.len() as f64
                 } else {
                     x.iter().cloned().fold(f64::MAX, f64::min)
                 };
@@ -233,33 +245,22 @@ impl Sizes {
         let run = (total - nominal).max(0.12);
 
         // --- silencers ------------------------------------------------------
-        // `exhaust_openness` o is how much silencer there is:
-        //     V = Vd (2.5 (1 - o) + 1 if the car is homologated: has_cat)
-        // 2.7 x displacement for the quietest small turbo in the fleet, 1.1 x
-        // for a sports car whose o says "nearly open".  (Shell volumes of real
-        // cars are 5-12 x and 2-4 x; what counts here is the gas volume that
-        // works, less tubes, baffles and wool.  Factors 2-8 and 0.5-2; chosen
-        // so that road cars at full load land at 90-115 dB at 1 m.)  o also opens the passages
-        // inside a chambered box.  Under 0.35 Vd there is no box at all, and
-        // a single-seater never has one.
-        let o = c.exhaust_openness.clamp(0.0, 1.0);
         let vd_real = if rig.kind == Kind::Rotary { 0.75 * vd } else { vd };
         let systems = if joined { 1.0 } else { n_col };
-        let total_box = if rig.body == Body::Formula || rig.body == Body::Aircraft {
-            0.0
+        let total_box = silencer_volume(c, rig, vd_real, turbo) / systems;
+        let boxes = if total_box > 0.35 * vd_real / systems {
+            let (front, main) = silencers(c, total_box > 1.6 * vd_real / systems);
+            // A resonator under the floor and the main silencer at the back;
+            // the front one is the small one: a quarter (estimate, 0.15-0.4).
+            // A flap sits at the main one.
+            let past = c.has_cat && flaps(c, rig);
+            match front {
+                Some(front) => vec![Silencer { kind: front, volume: 0.25 * total_box, past: false }, Silencer { kind: main, volume: 0.75 * total_box, past }],
+                None => vec![Silencer { kind: main, volume: total_box, past }],
+            }
         } else {
-            vd_real * (2.5 * (1.0 - o) + if c.has_cat { 1.0 } else { 0.0 }) / systems
+            Vec::new()
         };
-        let kind = if c.muffler_type == "absorptive" { BoxKind::Packed } else { BoxKind::Chambered };
-        let mut boxes = Vec::new();
-        if total_box > 1.6 * vd_real / systems {
-            // a resonator under the floor, always straight-through, and the
-            // main silencer at the back
-            boxes.push(Silencer { kind: BoxKind::Packed, volume: 0.25 * total_box });
-            boxes.push(Silencer { kind, volume: 0.75 * total_box });
-        } else if total_box > 0.35 * vd_real / systems {
-            boxes.push(Silencer { kind, volume: total_box });
-        }
 
         // --- intake ---------------------------------------------------------
         let valves = crate::cams::Valvetrain::new(c, rig).inl;
@@ -312,7 +313,8 @@ impl Sizes {
             cat_channel_radius: 0.5 * (bpp - 0.16e-3),
             boxes,
             // the tubes, and the holes in the baffles beside them
-            tube_ratio: 0.8 + 0.4 * o,
+            // (`exhaust_openness` opens the passages inside a box as well)
+            tube_ratio: 0.8 + 0.4 * c.exhaust_openness.clamp(0.0, 1.0),
             turbo,
             screamer: turbo && c.wastegate == "external",
             runner: c.intake_runner_m + 0.9 * bore,
@@ -325,8 +327,70 @@ impl Sizes {
             snorkel_area,
             pod,
             ram,
+            // every homologated car with its box on (parts lists have a
+            // "resonator chamber" for one Honda after the other); not an open
+            // cone, a race engine or a car without a catalyst
+            resonators: c.has_cat && !pod && !ram,
         }
     }
+}
+
+/// What is in the boxes: (front, main).  `silencer_layout` says it where a
+/// source does: one word is the main silencer, two are front and main, and a
+/// single box is written "none+packed".  Whatever it leaves open goes by rule:
+/// a front box where there is `much` volume to house, always straight through,
+/// and the main one after the old label `muffler_type`.
+fn silencers(c: &Cfg, much: bool) -> (Option<BoxKind>, BoxKind) {
+    let kind = |word: &str| match word.trim() {
+        "packed" => Some(BoxKind::Packed),
+        "chambered" => Some(BoxKind::Chambered),
+        _ => None,
+    };
+    let (front, main) = match c.silencer_layout.split_once('+') {
+        Some((front, main)) => (Some(kind(front)), main),
+        None => (None, c.silencer_layout.as_str()),
+    };
+    let label = if c.muffler_type == "absorptive" { BoxKind::Packed } else { BoxKind::Chambered };
+    (front.unwrap_or(much.then_some(BoxKind::Packed)), kind(main).unwrap_or(label))
+}
+
+/// Gas volume of all silencer boxes together (m^3).
+///
+/// A homologated car has to pass ISO 362 (50 km/h, full throttle, 7.5 m: 74 dB(A)
+/// in Europe from 1995, 76 in Japan).  What that takes is a rule of thumb among
+/// exhaust engineers: 10-12 x the displacement (eng-tips.com, weak); BMW gives
+/// 35 l for the 4.0 l E92 M3, 8.8 x (training manual ST709).  Here: 10 x where
+/// the cfg says "packed", down to 5 x for the openest car that still had to pass
+/// (estimate, 4-8).  tools/v2_passby.py drives the test: at 8-11 x the exhaust
+/// meets the limit by itself; at the 1.1-2.7 x that used to stand here it was
+/// up to 20 dB over.
+///
+/// Behind a turbine 0.7 of that: it is a silencer too (6 x in all is a typical
+/// figure, eng-tips.com, weak; estimate, 0.5-1).  And no more than a car has room
+/// for: the M3's 35 l (estimate, 25-50).
+///
+/// A two-bank engine with a flap in each bank's pipe is heard past most of that
+/// box: the open flap is a short cut to the tail pipe.  What is left working is
+/// 1 x the displacement for the openest, 2.5 x more for a shut-up one (estimate,
+/// 0.5-4).  One row has one box, and its flap only opens a second tail pipe
+/// behind it.  A car that never had to pass anything: 2.5 x (1 - openness).  A
+/// single-seater and an aeroplane have none.
+fn silencer_volume(c: &Cfg, rig: &Rig, vd: f64, turbo: bool) -> f64 {
+    let o = c.exhaust_openness.clamp(0.0, 1.0);
+    if rig.body == Body::Formula || rig.body == Body::Aircraft {
+        0.0
+    } else if !c.has_cat {
+        vd * 2.5 * (1.0 - o)
+    } else if flaps(c, rig) {
+        vd * (2.5 * (1.0 - o) + 1.0)
+    } else {
+        (vd * (10.0 - 5.0 * o) * if turbo { 0.7 } else { 1.0 }).min(35e-3)
+    }
+}
+
+/// A flap in each bank's pipe.
+fn flaps(c: &Cfg, rig: &Rig) -> bool {
+    rig.banks == 2 && c.exhaust_flap()
 }
 
 /// The (first) cylinder behind a port.
@@ -361,4 +425,41 @@ fn collectors(rig: &Rig) -> Vec<Vec<usize>> {
         }
     }
     rig.collectors.clone()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use v2_base::testkit;
+    use BoxKind::*;
+
+    fn boxes(c: &Cfg) -> Vec<BoxKind> {
+        Sizes::new(c, &Rig::new(c)).boxes.iter().map(|b| b.kind).collect()
+    }
+    fn car(key: &str) -> Cfg {
+        let mut c = Cfg::from_fleet(&testkit::fleet(), key).unwrap();
+        c.silencer_layout.clear();
+        c
+    }
+    #[test]
+    fn silencers_go_by_the_old_label_until_somebody_looked_inside() {
+        // much silencer: two boxes; little of it: one
+        let (mut much, mut little) = (car("a3"), car("aven"));
+        for (label, main) in [("absorptive", Packed), ("reflective", Chambered)] {
+            much.muffler_type = label.into();
+            little.muffler_type = label.into();
+            assert_eq!(boxes(&much), [Packed, main]);
+            assert_eq!(boxes(&little), [main]);
+        }
+        little.silencer_layout = "packed".into();
+        assert_eq!(boxes(&little), [Packed]);
+        much.silencer_layout = "chambered".into();
+        assert_eq!(boxes(&much), [Packed, Chambered]);
+        much.silencer_layout = "none+packed".into();
+        assert_eq!(boxes(&much), [Packed]);
+        little.silencer_layout = "packed+chambered".into();
+        assert_eq!(boxes(&little), [Packed, Chambered]);
+        little.silencer_layout = "chambered+packed".into();
+        assert_eq!(boxes(&little), [Chambered, Packed]);
+    }
 }

@@ -3599,6 +3599,57 @@ _HEADERS = {
     "5": dict(header_equal=1.0), "lfax": dict(header_equal=1.0),
     "rs5": dict(header_layout="integrated"),               # [S] motor-car.net, EA839
 }
+# --- V2 only: what is behind the headers --------------------------------------
+# [S] = stated by the source, [D] = derived.  Looked for and NOT found, so left
+# to the rule (muffler_type): the insides of the stock silencers of the 458,
+# RB26 R34, R35, Aventador, R8 4.2 and EK9.  Hellcat: two straight-through boxes
+# amidships [S, owners, hellcat.org] and valved ones at the back whose insides
+# were not found: what the rule builds.
+_SILENCERS = {
+    # front: absorption, chrome steel wool and glass fibre; rear: "reflection
+    # silencer", two tail pipes, two flaps, the right one opening first [S] Audi
+    # SSP 920273 p. 44-45, static.nhtsa.gov/odi/tsbs/2017/MC-10127901-9999.pdf
+    "rs3": dict(silencer_layout="packed+chambered"),
+    # front silencer and final muffler, "absorption design" [S] BMW ST709,
+    # m3post.com/goodiesforyou/M3-Aftersales-Training--Information.pdf (read as a
+    # search engine's excerpt; the file itself did not load).  It says 35 l, a
+    # BMW paper on an M3's silencer 40 for the rear one alone: not entered.
+    "e92m3": dict(silencer_layout="packed+packed"),
+    # Known, but the model has no such box, and its two-chamber one in their place
+    # makes single orders at 1-2 kHz stand out (11-16 dB): left to the rule.
+    #   nsx: one box, five chambers, a crossover pipe, no packing [S, an owner who
+    #   cut his open] nsxprime.com/threads/nsx-muffler-cutaway-and-modify-pics-
+    #   inside.68558
+    #   5, lfax: a small silencer in each pipe, then the main one: shut below 3000
+    #   rpm, through "multiple chambers"; above, past them into "a single resonance
+    #   chamber" [S] Lexus press kit 2009, p. 19
+    # gdb: two chambers in one STI [excerpt of mnsubaru.com/threads/24863], packed
+    # in another's: not settled.
+    # One box, both banks.  Flaps shut: a 1.75 in way through six chambers with
+    # perforated walls; open: 2.5-3 in straight through; from 4000 to 5000 rpm
+    # under heavy throttle [S] soulpp.com/2021/11/10/
+    # development-992-gt3-factory-exhaust-system-explained.  Open is what one
+    # hears, and "packed" is the nearest thing to it here [D].  (No speed for the
+    # flap: a number there makes it deaf to the pedal, and it is not.)
+    "gt3": dict(silencer_layout="none+packed"),
+}
+# Figures of the real car that the classic's fields do not have.
+_AS_BUILT = {
+    # No balance shafts: the type R K20A leaves out what the K20A3 has [S] (vendor
+    # and K-series pages on the K20A2); B16B [D], no B-series four has them.
+    "ek9": dict(real_no_balance=True),
+    "ep3": dict(real_no_balance=True),
+    # Ball-bearing T28 pair; 280 PS on paper, about 320 PS at 6800 rpm towards
+    # the end [S] en.wikipedia.org/wiki/Nissan_RB_engine.  It sizes the main pipe.
+    "r34": dict(real_ball_bearing=True, real_power_kw=235.0),
+    # 419 kW at 6800 rpm [S] carview.yahoo.co.jp/news/
+    # detail/97300243b32e090b59baff1e7141e3f499383844: the 565 hp car this
+    # preset describes.  The banks join under the floor: the makers' "Y-pipes" of
+    # 2 x 76 mm into one of 89-90, sold as direct replacements of the factory's
+    # with its second catalysts [S] cobbtuning.com, amsperformance.com,
+    # en.trust-power.com (R35 front and centre pipe).
+    "r35": dict(real_power_kw=419.0, bank_joint="y"),
+}
 # Honda transverse engines famously spin the "wrong" way (CCW from the pulley).
 _CCW_ROTATION = {"ek9", "ep3", "fk8", "nsx"}
 # "hot vee" — exhaust + turbos inside the V valley (AMG M157/M177/M178, BMW
@@ -3832,7 +3883,7 @@ def _annotate(key, eng):
         eng.power_limit_kw = hp * 0.7457
     if not eng.variable_valve and key in _VARIABLE_VALVE:
         eng.variable_valve = _VARIABLE_VALVE[key]
-    for table in (_VALVE_GEAR, _HEADERS):          # V2 only, see there
+    for table in (_VALVE_GEAR, _HEADERS, _SILENCERS, _AS_BUILT):   # V2 only, see there
         for field, value in table.get(key, {}).items():
             setattr(eng, field, value)
     if key in _CCW_ROTATION:

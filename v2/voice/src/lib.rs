@@ -6,14 +6,17 @@
 //! ```
 
 pub mod abi;
+pub mod bay;
 pub mod cabin;
 pub mod crank;
+pub mod faces;
 pub mod listener;
 pub mod master;
 pub mod ride;
 pub mod scene;
 pub mod shape;
 pub mod shell;
+pub mod tail;
 pub mod track;
 pub mod wav;
 

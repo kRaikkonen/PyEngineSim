@@ -6,7 +6,7 @@
 //! energy than it received (see tests/passive.rs), except where a source is
 //! written in explicitly: turbulence and combustion.
 
-use crate::noise::Turbulence;
+use crate::noise::{FlowNoise, Turbulence};
 use crate::thermo::{orifice, pow_fast, Glide, Nozzle, R_GAS};
 use std::f64::consts::PI;
 use v2_base::{P_ATM, T_AMB};
@@ -286,7 +286,11 @@ impl Rim {
     /// Karal (1953): l = 8 r / (3 pi) (1 - 1.25 r1 / r2), for a tube in the
     /// middle of a round box; off centre it is up to half as long again.
     pub fn new(end: usize, small: f64, wide: f64, sr: f64) -> Rim {
-        let l = 8.0 / (3.0 * PI) * (small / PI).sqrt() * (1.0 - 1.25 * (small / wide).sqrt()).max(0.0);
+        Rim::of(end, small, 8.0 / (3.0 * PI) * (small / PI).sqrt() * (1.0 - 1.25 * (small / wide).sqrt()).max(0.0), sr)
+    }
+    /// End correction `l` given: what the cross modes that are run leave over
+    /// (see shell.rs).
+    pub fn of(end: usize, small: f64, l: f64, sr: f64) -> Rim {
         Rim { end, gl: Glide::new(0.5 / sr * small / l.max(1e-4)), g0: 0.5 / sr * small / l.max(1e-4), i_l: 0.0, p_l: 0.0 }
     }
 }
@@ -307,30 +311,36 @@ pub struct Loss {
     pub area: f64,
     /// 1 / (2 rho area^2), gliding
     pub q: Glide,
-    pub turb: Option<Turbulence>,
-    /// rms unsteady part of the pressure loss, re its mean
-    pub unsteady: f64,
+    pub turb: Option<FlowNoise>,
+    /// loss coefficient, beside the edges' `k`, of what sheds eddies: bends, and
+    /// little of the friction
+    pub rough: f64,
+    /// share of the edges' `k` that makes noise, flow a -> b.  Where a pipe opens
+    /// into a chamber, nothing stands in the way before the jet meets the chamber's
+    /// far end: the eddies' force F = K rho U^2 / 2 x a acts on the wide section A,
+    /// where it is a jump of only F / A.  Half of that runs on; a jump F / a at the
+    /// mouth, where this loss sits, would send a / (a + A) of itself into the
+    /// chamber.  So: (a + A) / 2 A of it (`Builder::pipe`), and 1 in a pipe.
+    pub meets: f64,
+    /// area of the pipe whose U and D make that noise.  `area` may be smaller, to
+    /// stand for a way round a shut pipe; where nothing flows, nothing sheds.
+    pub bore: f64,
     pub rim: Option<Rim>,
+    /// worked out by the chamber it belongs to (shell.rs), not on its own
+    pub shared: bool,
     /// mass per unit of flow
     pub heavy: f64,
     pub m: f64,
     lag: Lag,
 }
 
-/// Fluctuating over mean drag of a bluff obstruction in a duct, all
-/// frequencies: Nelson & Morfey (1981) and Oldham & Ukpoho (1990) collapse
-/// orifices and flow spoilers on 0.01-0.04 at Strouhal 0.1-2.  Silencer
-/// tubes with flared ends and bends without sharp edges sit at the range's low
-/// end (their loss is mostly friction and slow diffusion).
-pub const UNSTEADY: f64 = 0.012;
-
 impl Loss {
     pub fn new(a: usize, b: usize, r1: f64, k_fwd: f64, k_rev: f64, area: f64) -> Loss {
-        Loss { a, b, r1, k: [k_fwd, k_rev], ks: 0.0, area, q: Glide::new(1.0 / (2.0 * 0.5 * area * area)), turb: None, unsteady: 0.0, rim: None, heavy: 1.0, m: 0.0, lag: Lag::new() }
+        Loss { a, b, r1, k: [k_fwd, k_rev], ks: 0.0, area, q: Glide::new(1.0 / (2.0 * 0.5 * area * area)), turb: None, rough: 0.0, meets: 1.0, bore: area, rim: None, shared: false, heavy: 1.0, m: 0.0, lag: Lag::new() }
     }
-    pub fn noisy(mut self, seed: u64, unsteady: f64, sr: f64) -> Loss {
-        self.turb = Some(Turbulence::new(seed, sr));
-        self.unsteady = unsteady;
+    pub fn noisy(mut self, seed: u64, rough: f64, sr: f64) -> Loss {
+        self.turb = Some(FlowNoise::new(seed, sr));
+        self.rough = rough;
         self
     }
     pub fn control(&mut self, rho: f64, sr: f64, n: f64) {
@@ -346,20 +356,29 @@ impl Loss {
             }
         }
         if let Some(t) = &mut self.turb {
-            let u = self.m.abs() / (rho * self.area);
-            // Strouhal 0.2 on the passage diameter
-            t.control(0.2 * u.max(5.0) / (1.13 * self.area.sqrt()), n);
+            let u = self.lag.mean / (rho * self.bore);
+            let own = self.area / self.bore;
+            t.shed(u.max(5.0), 1.13 * self.bore.sqrt(), own * own, n);
         }
     }
     #[inline(always)]
     pub fn scatter(&mut self, w: &mut Waves) {
+        let k = self.ask(w);
+        self.give(w, &k, k.flow(k.x, k.z));
+    }
+    /// What drives a flow through it this sample, and what resists.
+    #[inline(always)]
+    pub fn ask(&mut self, w: &Waves) -> Ask {
         let (a, b) = (self.a, self.b);
         let (za, zb) = (w.z[a], w.z[b]);
         let mut x = 2.0 * (w.inc[a] - w.inc[b]);
         let q = self.q.step();
         if let Some(t) = &mut self.turb {
-            let k = self.k[(self.m < 0.0) as usize] + self.ks;
-            x -= t.step() * self.unsteady * k * q * self.m * self.m.abs();
+            // Eddies take a few diameters of way to form, like the friction: gas
+            // that only sways by less than a bore sheds next to none.
+            let s = self.lag.s;
+            let k = if s < 0.0 { self.k[1] } else { self.k[0] * self.meets } + self.rough;
+            x -= t.step() * k * q * s * s.abs();
         }
         let z = za + zb + self.r1;
         let (slope, back) = self.lag.drag(q * self.ks, self.m);
@@ -371,19 +390,54 @@ impl Loss {
             x += rim.0 * ig;
             z += ig;
         }
-        let r2 = q * self.lag.left.step() * self.k[(x < 0.0) as usize];
-        let m = 2.0 * x / (z + (z * z + 4.0 * r2 * x.abs()).sqrt());
+        Ask { x, z, edge: q * self.lag.left.step(), k: self.k, rim }
+    }
+    /// The flow it is.
+    #[inline(always)]
+    pub fn give(&mut self, w: &mut Waves, ask: &Ask, m: f64) {
         if let Some(k) = &mut self.rim {
-            let p = (m - rim.0) * rim.1;
+            let p = (m - ask.rim.0) * ask.rim.1;
             k.i_l += k.gl.v * (p + k.p_l);
             k.p_l = p;
         }
         self.lag.follow(m);
-        w.out[a] = w.inc[a] - m * za;
-        w.out[b] = w.inc[b] + m * zb;
+        let (a, b) = (self.a, self.b);
+        w.out[a] = w.inc[a] - m * w.z[a];
+        w.out[b] = w.inc[b] + m * w.z[b];
         self.m = m;
     }
 }
+
+/// A loss before its flow is known: z m + q m|m| = x.
+pub struct Ask {
+    pub x: f64,
+    pub z: f64,
+    edge: f64,
+    k: [f64; 2],
+    rim: (f64, f64),
+}
+
+impl Ask {
+    #[inline(always)]
+    pub fn q(&self, x: f64) -> f64 {
+        self.edge * self.k[(x < 0.0) as usize]
+    }
+    #[inline(always)]
+    pub fn flow(&self, x: f64, z: f64) -> f64 {
+        2.0 * x / (z + (z * z + 4.0 * self.q(x) * x.abs()).sqrt())
+    }
+}
+
+/// Length over root of area of the way through a turbine, and through the port of
+/// its wastegate: some 10 mm of bore and an end correction on both sides, 1.5-3.
+///
+/// The first: volute tongue to wheel exit is 0.09-0.15 m of narrowing scroll and
+/// blades for a throat of 1.9e-4 m^2 (a 1.5 l engine's), and housings scale.
+/// 6.5-11.  The gas in it cannot jump back and forth with every wave; the
+/// hard-driven flow at full load, whose resistance is ten times higher, hardly
+/// notices.
+pub const WHEEL_LONG: f64 = 8.0;
+const HOLE_LONG: f64 = 2.0;
 
 /// Share of a turbine's passage a short wave runs straight through.  Behind the
 /// nozzle stands a wheel whose blades turn the flow by a right angle: there is
@@ -413,6 +467,11 @@ pub struct Gate {
     /// inertance of the passage x sample rate, times the root of its area:
     /// 0 = a thin plate
     pub mass: f64,
+    /// share of the area that is a plain hole beside the wheel: the open port of
+    /// an internal wastegate
+    pub hole: f64,
+    /// 1 / length over root of area, both ways side by side
+    short: Glide,
     /// flow through that mass; 1 / speed of sound in the passage
     lump: f64,
     pub slow: f64,
@@ -444,6 +503,8 @@ impl Gate {
             z_res: 0.0,
             ratio: 1.0,
             mass: 0.0,
+            hole: 0.0,
+            short: Glide::new(1.0),
             lump: 0.0,
             slow: 1.0 / 340.0,
             heavy: 1.0,
@@ -455,6 +516,18 @@ impl Gate {
             turb: Turbulence::new(seed, sr),
             unsteady,
         }
+    }
+    /// Control rate, for a turbine: `m` (kg/s) of gas at `t` (K) goes through it
+    /// into the mean pressure `p` (absolute).
+    pub fn control(&mut self, m: f64, t: f64, p: f64, n: f64) {
+        // Two passages side by side: the wheel's, and a port some 10 mm deep with
+        // an end correction on both sides.
+        let h = self.hole;
+        self.short.aim((1.0 - h).sqrt() + h.sqrt() * WHEEL_LONG / HOLE_LONG, n);
+        // The noise of a throttling is highest at 0.2 U / D of its jet (control
+        // valves, IEC 60534-8-3), not at a fixed place.
+        let u = (m.abs() * R_GAS * t / (p * (self.area + 1e-6))).clamp(20.0, (1.3 * R_GAS * t).sqrt());
+        self.turb.control(0.2 * u / (1.13 * (self.area + 1e-6).sqrt()), n);
     }
     #[inline(always)]
     fn flow(&self, area: f64, pu: f64, zu: f64, pd: f64, zd: f64) -> f64 {
@@ -477,8 +550,8 @@ impl Gate {
         }
         // slope of a square law, and the pipes on both sides
         let r = 2.0 * (drive - z * m).abs() / (m.abs() + 1e-6) + z;
-        let gl = (area + 1e-6).sqrt() / (self.mass * self.heavy);
-        let g = gl + WHEEL_OPEN * area * self.slow;
+        let gl = (area + 1e-6).sqrt() * self.short.step() / (self.mass * self.heavy);
+        let g = gl + WHEEL_OPEN * (1.0 - self.hole) * area * self.slow;
         let x = 1.0 / (g * r);
         let m = self.lump + (m - self.lump) / (1.0 + x);
         self.lump += gl / g * (m - self.lump);
@@ -553,17 +626,19 @@ pub struct Mouth {
     sr: f64,
     dir_a: f64,
     dir: f64,
-    turb: Option<Turbulence>,
-    /// U^4 rho sqrt(A) / c0^2 x sqrt(K)/pi as a factor on m^4, gliding
+    turb: Option<FlowNoise>,
+    /// U^4 rho sqrt(A) / c0^2 x sqrt(K / 4 pi) as a factor on m^4, gliding
     jet_k: Glide,
+    /// flow at the speed of sound: no pipe blows faster than that
+    most: f64,
     /// the jet's own sound at 1 m this sample (Pa)
     pub jet: f64,
 }
 
-/// Lighthill's acoustic efficiency factor: W = K rho_j^2/rho_0 U^8 A' / c^5
-/// with K = 3-10e-5 measured on clean cold jets; the low end, since an
-/// exhaust's core is hot (hot low-speed jets are quieter per thrust).
-const JET_K: f64 = 3e-5;
+/// Lighthill's acoustic efficiency factor: W = K rho_0 U^8 A / c^5 x (rho_j /
+/// rho_0)^w.  K = 3-10e-5 measured on clean cold jets; 5e-5 is the handbooks'
+/// (Bies and Hansen).
+const JET_K: f64 = 5e-5;
 
 /// Air outside (kg/m^3).
 const RHO_AIR: f64 = P_ATM / (R_GAS * T_AMB);
@@ -594,11 +669,12 @@ impl Mouth {
             dir: 0.0,
             turb: None,
             jet_k: Glide::new(0.0),
+            most: 0.0,
             jet: 0.0,
         }
     }
     pub fn noisy(mut self, seed: u64) -> Mouth {
-        self.turb = Some(Turbulence::new(seed, self.sr));
+        self.turb = Some(FlowNoise::new(seed, self.sr));
         self
     }
     pub fn control(&mut self, rho: f64, n: f64) {
@@ -620,11 +696,17 @@ impl Mouth {
         self.gr.aim(0.25 * thin * thin.sqrt() / (l * l), n);
         self.lag.aim(rho, area, self.k, q, thin, self.sr, n);
         if let Some(t) = &mut self.turb {
-            let u = (self.m.abs() / (rho * area)).max(5.0);
-            t.control(0.2 * u / (2.0 * self.radius), n);
-            // p(1 m) = sqrt(W rho0 c0 / 4 pi); no more than sonic
-            let k = self.heavy * (JET_K.sqrt() / std::f64::consts::PI) * area.sqrt() / (343.0f64.powi(2) * rho.powi(3) * area.powi(4));
+            let u = (self.lag.mean / (rho * area)).max(5.0);
+            t.jet(u, 2.0 * self.radius, n);
+            // At one and the same speed a hot jet is louder than a cold one while
+            // it is slow and quieter when it is fast (Lush, Fisher and Ahuja
+            // 1973; Tanna 1977): w goes from -1 to 2 (the form of SAE ARP 876).
+            let v = pow_fast((u / 343.0).min(1.5), 3.5);
+            let w = 3.0 * v / (0.6 + v) - 1.0;
+            // p(1 m) = sqrt(W rho0 c0 / 4 pi)
+            let k = (JET_K / (4.0 * PI)).sqrt() * RHO_AIR * pow_fast(thin, (-0.5 * w) as f32) * area.sqrt() / (343.0f64.powi(2) * (rho * area).powi(4));
             self.jet_k.aim(k, n);
+            self.most = rho * area * (1.33 * P_ATM / (rho * self.heavy)).sqrt();
         }
     }
     /// Returns d(m_out)/dt (kg/s^2), direction-averaged.
@@ -651,7 +733,7 @@ impl Mouth {
         self.m = m;
         if let Some(t) = &mut self.turb {
             let k = self.jet_k.step();
-            let out = m.max(0.0);
+            let out = m.max(0.0).min(self.most);
             self.jet = k * (out * out) * (out * out) * t.step();
         }
         let d = (m - self.m1) * self.sr;

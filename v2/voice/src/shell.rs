@@ -23,6 +23,7 @@ use crate::scene::{dist, C_AIR};
 use crate::shape::{Cx, Mode};
 use v2_base::rig::P3;
 use v2_base::{Body, Bus, Cfg, Rig};
+use v2_metal::size::Size;
 
 /// Forces: mount left, mount right, strut, hanger.
 pub const PATHS: usize = 4;
@@ -119,6 +120,15 @@ pub fn sensitivity(cfg: &Cfg, rig: &Rig) -> f64 {
             base + trim + near
         }
     }
+}
+
+/// The torque rod of a transverse engine pulls the subframe fore and aft, the
+/// direction in which a body answers least: 6.7 dB below up and down over
+/// 30-300 Hz, 10 over 30-170 (source: Honda R&D Technical Review 17-2, 2005,
+/// p. 92, fig. 9, a front-drive four, read off the plot +-1 dB).  Any other
+/// layout holds roll with up-and-down mounts.
+pub fn fore_and_aft(cfg: &Cfg, rig: &Rig) -> f64 {
+    if Size::new(cfg, rig).transverse { 10f64.powf(-6.7 / 20.0) } else { 1.0 }
 }
 
 impl Shell {
@@ -265,6 +275,9 @@ impl Shell {
             }
         }
         s.scale = 10f64.powf((want - mean(&s, 30.0, 300.0)) / 20.0);
+        // after the anchor, which is for the up-and-down points
+        let rod = fore_and_aft(cfg, rig);
+        s.push.iter_mut().for_each(|p| p[2] *= rod);
         s
     }
 
@@ -372,7 +385,7 @@ mod tests {
             // the paths together land on the anchor
             let all: f64 = (0..PATHS)
                 .flat_map(|q| (0..100).map(move |i| (q, 30.0 * 10f64.powf(i as f64 / 99.0))))
-                .map(|(q, f)| 20.0 * (s.at(q, f) / 20e-6).log10())
+                .map(|(q, f)| 20.0 * (s.at(q, f) / if q == 2 { fore_and_aft(&c, &r) } else { 1.0 } / 20e-6).log10())
                 .sum::<f64>()
                 / (100.0 * PATHS as f64);
             assert!((all - sensitivity(&c, &r)).abs() < 1.0, "{key}: {all:.1} on average");

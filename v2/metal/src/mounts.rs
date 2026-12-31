@@ -119,8 +119,17 @@ impl Mounts {
             Body::Aircraft => (14.0, 12.0, 0.9, 0.08),
             Body::Truck => (9.0, 10.0, 1.2, 0.09),
             Body::Car if size.race => (32.0, 38.0, 0.6, 0.06),
+            // A transverse four of 169 kg stands on 156 + 105 + 168 N/mm: 8.0 Hz
+            // up and down, and rolls at 12.5-13.4 Hz (source: 2025,
+            // extrica.com/article/24549, tables 2, 6 and 7).
+            Body::Car if size.transverse => (8.0, 13.0, 1.5, 0.12),
             Body::Car => (11.0, 13.0, 1.5, 0.12),
         };
+        // A transverse engine's roll is caught not by the fluid in the main
+        // mounts but by the plain rubber of torque rods and stops, 1.5 times
+        // its static rate at 100 Hz (source: US 6858675, comparative samples
+        // 1.30-1.53; the damped compounds go to 2.5).
+        let stiffer_roll = if body == Body::Car && size.transverse && !size.race { 0.5 } else { stiffer };
         let k = |hz: f64, m: f64| m * (2.0 * PI * hz).powi(2);
         // solid cylinder-ish: radii of gyration from the outline
         let gyr = ((size.height.powi(2) + size.width.powi(2)) / 12.0).sqrt() * 1.05;
@@ -139,13 +148,14 @@ impl Mounts {
         // are one casting: every transverse and every mid or rear engine.
         let whole_drive = if transverse || cfg.engine_layout != "front" { cfg.final_drive.max(1.0) } else { 1.0 };
         // static load at which a road mount's stiffness has doubled, N (1-2.5 kN),
-        // as roll torque
+        // as roll torque.  Check: a transverse car's strut gains 385/1700 =
+        // 0.23 N/mm per N here; US 9158868 gives 0.15 up to 7 kN, 0.25 above.
         let knee = 1700.0 * if transverse { arm / share } else { 2.0 * half };
         let lean = cfg.gear_ratios.iter().map(|g| g.abs().max(0.2) * whole_drive / knee).collect();
         Mounts {
             z: dof(m, bounce),
             x: dof(m, 0.8 * bounce),
-            roll: dof(i_roll, roll),
+            roll: Dof::new(i_roll, k(roll, i_roll), stiffer_roll, zeta, corner, sr),
             pitch: dof(i_long, 1.15 * bounce),
             yaw: dof(i_long, 0.95 * bounce),
             dt: 1.0 / sr,

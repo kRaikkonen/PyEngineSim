@@ -63,6 +63,9 @@ impl Gearcase {
         self.bank.step(&[teeth, knock, a, axle], &mut out);
         self.hp.run(out[0])
     }
+    pub fn list(&self) -> Vec<(f64, f64)> {
+        self.bank.list.clone()
+    }
     pub fn modes(&self) -> usize {
         self.bank.len
     }

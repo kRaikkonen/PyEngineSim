@@ -399,6 +399,18 @@ class Engine:
     header_layout: str = ""          # "4-1" | "4-2-1" | "log" | "integrated";
                                      #   "" = go by header_type
     header_equal: float = -1.0       # 0..1 like header_equality, -1 = go by it
+    # What is in the silencers (presets._SILENCERS; v2/gas/src/sizes.rs).  One
+    # word is the main silencer, two are front + main: "packed" (perforated tube
+    # in wool) | "chambered" (plates and tubes) | "none"; "" = by muffler_type
+    silencer_layout: str = ""
+    bank_joint: str = ""             # "y" = both banks run into ONE pipe that
+                                     #   feeds the tips of both sides; "" = by
+                                     #   exhaust_channels
+    # The real car's figure where the field of that name, which the classic
+    # reads, is missing or says something else (presets._AS_BUILT); 0 = same.
+    real_power_kw: float = 0.0       # what it really makes (power_limit_kw)
+    real_ball_bearing: bool = False  # turbo_ball_bearing
+    real_no_balance: bool = False    # it has none, whatever balance_shaft says
     integrated_manifold: bool = False  # exhaust manifold cast into the head (modern
     #                                    turbos): short, hot, tighter & more muffled
     # Cam profile: "mild" (smooth idle), "stock", "hot" (lopey idle + rasp),

@@ -31,7 +31,8 @@ pub mod pulse;
 pub mod radiate;
 pub mod size;
 
-use casting::{At, Inputs, Seat, DIPOLE, MONOPOLE, OUTPUTS};
+use casting::{At, Inputs, Seat, DIPOLE, FACE, MONOPOLE, OUTPUTS};
+use v2_base::bus::FACES;
 use v2_base::dsp::{Biquad, Pole, Rng};
 use v2_base::{Bus, Cfg, Rig, MAX_CYL};
 
@@ -55,6 +56,7 @@ pub struct Metal {
     shake: f32,
     dipole: Biquad,
     monopole: radiate::Monopole,
+    sides: [radiate::Monopole; FACES],
     mean_torque: Pole,
     wake: f64,
     wake_step: f64,
@@ -115,6 +117,7 @@ impl Metal {
             shake: (radiate::gain(size.surface, 1.0) / 3f64.sqrt()) as f32,
             dipole: radiate::dipole(body, sr),
             monopole: radiate::Monopole::new(body, sr),
+            sides: [radiate::Monopole::new(body, sr); FACES],
             mean_torque: Pole::tau(0.25, sr),
             wake: 0.0,
             wake_step: 1.0 / (0.06 * sr),
@@ -133,6 +136,25 @@ impl Metal {
             roll_hz,
             reciprocating: self.crank.throws[0].mass,
         }
+    }
+
+    /// Every part's modes, pitch (Hz) and loss, for reports and tests.
+    pub fn census(&self) -> Vec<(&'static str, Vec<(f64, f64)>)> {
+        vec![
+            ("casting", self.casting.list.clone()),
+            ("covers", self.covers.list()),
+            ("exhaust", self.shells.list()),
+            ("gearcase", self.gearcase.list()),
+        ]
+    }
+    /// A hammer: `momentum` N.s in `contact` s on the deck over cylinder `k`
+    /// (`deck`), or on its main bearing from above.  For tests.
+    pub fn hammer(&mut self, deck: bool, k: usize, momentum: f64, contact: f64) {
+        self.knocks.strike(if deck { self.at.tick } else { self.at.main_z } + k, 0.0, momentum, contact);
+    }
+    /// The casting's velocities at its stations (`casting::At`), m/s.
+    pub fn stations(&self) -> &[f32] {
+        &self.seen[..casting::STATIONS]
     }
 
     /// One sample.  Reads drive, crank, ecu, boost, gas; writes bus.metal.
@@ -181,7 +203,8 @@ impl Metal {
         let case = self.gearcase.step(teeth.gearbox, knock, teeth.axle, v[At::Rear as usize]);
 
         let out = &mut bus.metal;
-        out.block = self.dipole.run(rigid + v[DIPOLE]) + self.monopole.run(v[MONOPOLE]) + cover;
+        out.block = self.dipole.run(rigid + v[DIPOLE]) + self.monopole.run(v[MONOPOLE]) + cover.iter().sum::<f32>();
+        out.face = std::array::from_fn(|i| self.sides[i].run(v[FACE + i]) + cover[i]);
         out.header_shell = header;
         out.pipe_shell = pipe;
         out.intake_shell = intake;

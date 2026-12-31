@@ -16,6 +16,7 @@ use crate::radiate::{gain, plate_sigma};
 use crate::size::Size;
 use std::f64::consts::PI;
 use v2_base::dsp::Rng;
+use v2_base::bus::{FACES, LEFT, RIGHT, SUMP, TOP};
 use v2_base::{Kind, Rig};
 
 /// Where other parts are bolted on; the bank reports the casting's velocity
@@ -44,7 +45,33 @@ pub const STATIONS: usize = 11;
 /// outputs of the bank: the stations, then the two radiating sums
 pub const DIPOLE: usize = STATIONS;
 pub const MONOPOLE: usize = STATIONS + 1;
-pub const OUTPUTS: usize = STATIONS + 2;
+/// ... and what of the second each side of the engine gives off
+pub const FACE: usize = STATIONS + 2;
+pub const OUTPUTS: usize = FACE + FACES;
+
+/// Breathing: share of the outer surface's motion, rms, all in step / in turns
+/// (range 0.2-0.45).  The low end of it: with 0.30 and 0.24 the band round 1.2 kHz
+/// stood 3-5 dB higher over its neighbours than in AVL's generic structure
+/// attenuation (Dernotte et al., SAE 2014-01-1272, fig. 2 and 9), and a six in
+/// step with its third firing multiple sang one note.
+const BREATH: [f64; 2] = [0.23, 0.20];
+/// ... of a rotary, a stack of housings on long bolts, whose sides are whole plates
+const BREATH_ROTARY: [f64; 2] = [0.30, 0.24];
+
+/// Hands a mode's sound to the sides that move with it.  Shares add up to 1, so
+/// that all sides heard from one place are the engine as one point; their
+/// squares do too, so that heard from many places, out of step, they carry the
+/// same power.
+fn hand_out(out: &mut [f64; OUTPUTS], sides: &[(usize, f64)]) {
+    for (side, share) in sides {
+        out[FACE + side] += share * out[MONOPOLE];
+    }
+}
+/// A mode of the whole casting whose sense changes along the crank: its flanks
+/// bulge while its top draws in.  (Where all of it moves in step it is a
+/// pulsating body, which sounds alike to every side and has no lobes: that one
+/// stays whole.)
+const ALL_ROUND: [(usize, f64); 3] = [(LEFT, 2.0 / 3.0), (RIGHT, 2.0 / 3.0), (TOP, -1.0 / 3.0)];
 
 /// Force inputs: five per cylinder, then the bulkheads and the front face.
 pub struct Inputs {
@@ -85,6 +112,15 @@ pub struct Seat {
     pub uz: f64,
     pub axial: f64,
     pub second_bank: bool,
+}
+
+/// Which side a cylinder head and its cover belong to.
+pub fn head_side(vee: bool, second: bool) -> usize {
+    match (vee, second) {
+        (false, _) => TOP,
+        (_, false) => LEFT,
+        _ => RIGHT,
+    }
 }
 
 /// The bank, and those of its modes that move the whole casting.
@@ -283,17 +319,45 @@ pub fn build(rig: &Rig, size: &Size, seats: &[Seat], sr: f64, rng: &mut Rng) -> 
             ] {
                 out[i as usize] = w * phi(x);
             }
-            // Share of the outer surface's motion, rms: ends 0.4-0.9 over two
-            // fifths of it, flanks 0.3 or less (range 0.2-0.45).  Up here (ka > 3) what
+            // Share of the outer surface's motion: ends 0.4-0.9 over two
+            // fifths of it, flanks 0.3 or less.  Up here (ka > 3) what
             // one half pushes the other cannot swallow, so the higher ones
             // radiate as well as the first.
-            out[MONOPOLE] = body * if n == 0 { 0.30 } else { 0.24 };
+            out[MONOPOLE] = body * if rotary { BREATH_ROTARY } else { BREATH }[n.min(1)];
+            hand_out(&mut out, if n == 0 { &[] } else { &ALL_ROUND });
             let k = (1.0 + 0.09 * (n * n) as f64) * if upper { 1.24 } else { 1.0 };
             b.add(f0 * k * irregular(0.05), joints, 0.22 * me * if n == 0 { 1.0 } else { 0.5 }, &s, &out);
         }
     }
 
     let hosts = b.hosts(0.1 * me, STATIONS);
+
+    // its own dice: what was there before keeps its individual tuning
+    let mut dice = Rng::new(0x5eed ^ (size.length * 1e6) as u64);
+    let mut own = |spread: f64| 1.0 + spread * dice.white() as f64;
+    // The same stretching with two more nodes between deck and mains: a column
+    // free at both ends has its overtones at 2 f0, 3 f0.  In the second both ends
+    // go the same way and the gas, pulling them apart, does no work; in the
+    // third it works in full again.  Shear in the open walls holds it to about
+    // 2.6 f0 (2.3-3).  The skin moves as much as in
+    // the first, in belts of opposite sense a tenth of a metre and more high: at
+    // 3 kHz each of them is three waves round and radiates for itself.
+    for n in (0..=2usize).take(if rotary { 0 } else { 3 }) {
+        let phi = |x: f64| (n as f64 * PI * along(x)).cos();
+        let mut s = zero_in.clone();
+        for (k, t) in seats.iter().enumerate() {
+            let p = phi(t.axial);
+            s[ports.gas(k)] = 0.6 * p;
+            s[ports.tick(k)] = 0.6 * p;
+            s[ports.main_x(k)] = 0.6 * t.ux * p;
+            s[ports.main_z(k)] = 0.6 * t.uz * p;
+            s[ports.liner(k)] = 0.3 * p;
+        }
+        let mut out = zero_out;
+        out[MONOPOLE] = body * BREATH[n.min(1)];
+        hand_out(&mut out, if n == 0 { &[] } else { &ALL_ROUND });
+        b.add(2.6 * f0 * (1.0 + 0.04 * (n * n) as f64) * own(0.05), joints, 0.22 * me * if n == 0 { 1.0 } else { 0.5 }, &s, &out);
+    }
 
     // --- panels -----------------------------------------------------------------
     // Outer walls between the main bulkheads: one per cylinder on the block's
@@ -314,11 +378,65 @@ pub fn build(rig: &Rig, size: &Size, seats: &[Seat], sr: f64, rng: &mut Rng) -> 
     // 0.4e9; standing free at the top about half of that (0.15-0.35e9).
     let liner = if size.closed_deck { 0.40e9 } else { 0.21e9 } * (size.bore / 0.086) * mat.e / 71e9;
     let pitch = 1.12 * size.bore;
+    // The crankcase opening and closing like a mouth: its two walls hang from the
+    // deck and only the bulkheads tie them, so the caps, pulled down, draw them
+    // in.  The first note of an open block's crankcase, well under the breathing:
+    // 0.6 f0, 500-900 Hz (estimate), a quarter higher over a bedplate.  Pumps and
+    // filter on one side, mounts on the other: each wall has its own note (+-12 %).
+    // Little of the pull on the caps works on each, 0.07 (0.05-0.2: more would lift
+    // the engine at 1 m off the published regressions), and twice that of the
+    // sideways push.  Together they are a third of the skin.
+    if !rotary {
+        for side in [-1.0, 1.0] {
+            for n in 0..=1usize {
+                let phi = |x: f64| (n as f64 * PI * along(x)).cos();
+                let mut s = zero_in.clone();
+                for (k, t) in seats.iter().enumerate() {
+                    s[ports.main_z(k)] = -0.07 * phi(t.axial);
+                    s[ports.main_x(k)] = 0.14 * side * phi(t.axial);
+                }
+                let mut out = zero_out;
+                out[MONOPOLE] = body * 0.16;
+                hand_out(&mut out, &[(if side < 0.0 { LEFT } else { RIGHT }, 1.0)]);
+                let f = 0.60 * f0 * if size.bedplate { 1.25 } else { 1.0 } * (1.0 + 0.25 * n as f64) * own(0.12);
+                b.add(f, joints, 0.075 * me * if n == 0 { 1.0 } else { 0.5 }, &s, &out);
+            }
+        }
+    }
+    // A crank throw (with its cap and foot of the bulkhead: crank and caps are
+    // some 13 % of an engine, range 11-16) stands on that seat like a weight on a
+    // spring: 1.8-2.5 kHz upright, a fifth lower sideways, where the bulkhead is
+    // thin.  The oil film eats 0.10 of it (0.06-0.15).  It takes the skirts on
+    // both sides of its bay along, their upper half: 0.35 of its speed (0.2-0.5).
+    if !rotary {
+        let throws = (seats.len() / rig.banks.max(1)).max(1) as f64;
+        let mass = 0.13 * me / throws;
+        for t in seats.iter().filter(|t| rig.banks < 2 || !t.second_bank) {
+            for (dir, soft) in [((0.0, 1.0), 1.0), ((1.0, 0.0), 0.8)] {
+                let f = (bearing / mass).sqrt() / (2.0 * PI) * soft * own(0.08);
+                let mut s = zero_in.clone();
+                for (k, o) in seats.iter().enumerate() {
+                    let near = (-(t.axial - o.axial).abs() / (0.5 * pitch)).exp();
+                    if near < 0.12 {
+                        continue;
+                    }
+                    s[ports.main_x(k)] = near * dir.0;
+                    s[ports.main_z(k)] = near * dir.1;
+                }
+                let mut out = zero_out;
+                let sign = if own(1.0) > 1.0 { 1.0 } else { -1.0 };
+                out[MONOPOLE] = sign * 0.35 * gain(2.0 * pitch * (0.9 * size.stroke + 0.05), 1.0);
+                // 2/3, 2/3 and -1/3 again: the oil pan hangs between the skirts
+                hand_out(&mut out, &[(LEFT, 2.0 / 3.0), (RIGHT, 2.0 / 3.0), (SUMP, -1.0 / 3.0)]);
+                b.add(f, 0.10, mass, &s, &out);
+            }
+        }
+    }
     // neighbours in the metal are neighbours in the bank of modes (see modal.rs)
     let mut in_place: Vec<&Seat> = seats.iter().collect();
     in_place.sort_by(|a, b| a.second_bank.cmp(&b.second_bank).then(b.axial.total_cmp(&a.axial)));
     for skirt in [false, true] {
-        for t in &in_place {
+        for (bay, t) in in_place.iter().enumerate() {
             // no two bays are alike: a filter boss here, a mount or a core plug
             // there
             let (pa, pb) = (pitch * irregular(0.12), if skirt { 0.9 * size.stroke + 0.05 } else { 1.0 * size.stroke + 0.035 } * irregular(0.18));
@@ -356,6 +474,9 @@ pub fn build(rig: &Rig, size: &Size, seats: &[Seat], sr: f64, rng: &mut Rng) -> 
                 // the shape = 1/4
                 let sign = if irregular(1.0) > 1.0 { 1.0 } else { -1.0 };
                 out[MONOPOLE] = sign * 0.5 * gain(pa * pb, plate_sigma(f, pa, pb, m, n));
+                // a vee's bays look out on their own side, in line they take turns
+                let right = if vee { t.second_bank } else { (bay + skirt as usize) % 2 == 1 };
+                hand_out(&mut out, &[(if right { RIGHT } else { LEFT }, 1.0)]);
                 // water or oil stands against its other side
                 b.add(f, bolted, mass, &s, &out);
             }
@@ -396,6 +517,7 @@ pub fn build(rig: &Rig, size: &Size, seats: &[Seat], sr: f64, rng: &mut Rng) -> 
                 out[i as usize] = 0.25 / (0.5 * seats.len() as f64 / rig.banks as f64).max(1.0).sqrt();
                 // the head's bare flank; its top is under the cam cover
                 out[MONOPOLE] = 0.35 * gain(1.2 * size.bore * pitch, 1.0) * if irregular(1.0) > 1.0 { 1.0 } else { -1.0 };
+                hand_out(&mut out, &[(head_side(vee, t.second_bank), 1.0)]);
                 // bolted full of bearings, seats and guides, and wet with oil
                 b.add(f, 1.2 * bolted, 0.3 * own, &s, &out);
             }

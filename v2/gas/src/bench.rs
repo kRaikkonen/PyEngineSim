@@ -86,7 +86,13 @@ impl Bench {
         b.omega = (rpm * std::f64::consts::PI / 30.0) as f32;
         let x = rpm / c.redline_rpm;
         let spool = ((x - 0.12) / 0.28).clamp(0.0, 1.0) * ((pedal - 0.3) / 0.6).clamp(0.0, 1.0);
-        let boost = c.boost_bar * spool;
+        let mut boost = c.boost_bar * spool;
+        if c.is_turbo() && c.power_limit_kw > 0.0 {
+            // ... which lets the boost go once the air makes the rated power
+            // (1.05 g/s per kW, as `Sizes::rated`)
+            let free = P_ATM / (287.0 * 298.0) * self.rig.swept_total() * rpm / 120.0 * 0.95;
+            boost = boost.min((c.power_limit_kw * 1.05e-3 / free - 1.0).max(0.0));
+        }
         let pr = 1.0 + boost;
         if c.induction == "roots" {
             b.boost.blower_pr = pr as f32;

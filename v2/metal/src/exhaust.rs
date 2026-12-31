@@ -475,6 +475,9 @@ impl Shells {
     pub fn warm(&mut self, bus: &Bus, at: Targets, knocks: &mut Knocks) {
         self.heat.step(bus, at, knocks);
     }
+    pub fn list(&self) -> Vec<(f64, f64)> {
+        self.bank.list.clone()
+    }
     pub fn modes(&self) -> usize {
         self.bank.len
     }

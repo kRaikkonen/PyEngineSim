@@ -10,9 +10,9 @@ const POINT: [f64; 5] = [50.0, 200.0, 800.0, 3200.0, 12_000.0];
 
 #[derive(Clone, Copy, Debug)]
 pub struct Shape {
-    b0: [f32; 4],
-    b1: [f32; 4],
-    a1: [f32; 4],
+    pub(crate) b0: [f32; 4],
+    pub(crate) b1: [f32; 4],
+    pub(crate) a1: [f32; 4],
     z: [f32; 4],
 }
 
@@ -183,8 +183,8 @@ impl Cx {
 /// 0.1 dB up to a fifth of the sample rate, -1 dB at 0.35).
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Tap {
-    n: usize,
-    c: [f32; 4],
+    pub(crate) n: usize,
+    pub(crate) c: [f32; 4],
 }
 
 impl Tap {

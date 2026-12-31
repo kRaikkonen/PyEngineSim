@@ -4,7 +4,8 @@
 
 use crate::line::{Line, LineSpec};
 use crate::thermo::{exp_fast, pow_fast};
-use crate::nodes::{Gate, Junction, Loss, Mouth, Waves};
+use crate::nodes::{Gate, Junction, Loss, Mouth, Rim, Waves};
+use crate::shell::{Cross, Hole, Shape};
 use crate::warmth::{c2_ref, T_REF};
 use v2_base::T_AMB;
 
@@ -38,6 +39,8 @@ pub struct Net {
     pub waves: Waves,
     pub junctions: Vec<Junction>,
     pub losses: Vec<Loss>,
+    /// cross modes of silencer chambers, with the two losses at their ends
+    pub chambers: Vec<Cross>,
     pub gates: Vec<Gate>,
     pub mouths: Vec<Mouth>,
     /// d(m)/dt of each mouth, this sample (kg/s^2)
@@ -99,6 +102,7 @@ impl Net {
             waves: Waves { inc: Vec::new(), out: Vec::new(), y: Vec::new(), z: Vec::new() },
             junctions: Vec::new(),
             losses: Vec::new(),
+            chambers: Vec::new(),
             gates: Vec::new(),
             mouths: Vec::new(),
             mouth_out: Vec::new(),
@@ -172,6 +176,17 @@ impl Net {
         self.junctions[j].branch = Some(br);
         self.branches.push((j, volume, line));
     }
+    /// A chamber with its cross modes; `ends`: the losses it is entered and
+    /// left by, with the narrow side of each.  They keep the rest of their rim.
+    pub fn chamber(&mut self, shape: Shape, holes: [Hole; 2], reach: f64, ends: [(usize, usize); 2], line: usize) {
+        let (x, left) = Cross::new(shape, holes, reach, ends.map(|e| e.0), line, self.sr);
+        for i in 0..2 {
+            let n = &mut self.losses[ends[i].0];
+            n.rim = Some(Rim::of(ends[i].1, holes[i].area, left[i], self.sr));
+            n.shared = true;
+        }
+        self.chambers.push(x);
+    }
     pub fn mouth(&mut self, m: Mouth) -> usize {
         self.mouths.push(m);
         self.mouth_out.push(0.0);
@@ -208,7 +223,12 @@ impl Net {
             n.scatter(w);
         }
         for n in &mut self.losses {
-            n.scatter(w);
+            if !n.shared {
+                n.scatter(w);
+            }
+        }
+        for n in &mut self.chambers {
+            n.scatter(&mut self.losses, w);
         }
         for n in &mut self.gates {
             n.scatter(w);
@@ -308,6 +328,10 @@ impl Net {
             let l = if s.m >= 0.0 { s.a } else { s.b } / 2;
             s.heavy = self.lines[l].heavy();
             s.control(self.lines[l].rho() / s.heavy, self.sr, n);
+        }
+        for x in &mut self.chambers {
+            let l = &self.lines[x.line];
+            x.control(l.t, l.rho(), n);
         }
         for g in &mut self.gates {
             if let Some(e) = g.a {

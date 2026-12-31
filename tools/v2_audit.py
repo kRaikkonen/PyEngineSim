@@ -11,7 +11,9 @@ Needs probe.exe ($V2_PROBE, or the newest one under v2/target*/release) and
 runs $V2_JOBS of them at a time (default 6).  Behind every miss: which layers
 make the sound in question.  Each car: idle, 35 / 65 / 95 %
 of the redline at full load and closed throttle, a cruise, and the
-neighbouring speeds 60 and 70 % for the identity test.
+neighbouring speeds 60 and 70 % for the identity test.  A four also gets the
+rows "4: ..." at 2000, 3000, 4500 and 6000 rpm (REFERENCE.md section 4a), which
+owe nothing to the recordings.
 
 How each number is made is written at the function that makes it.  Limits marked
 "rec" were set so that the recordings pass them (see REAL).
@@ -294,6 +296,8 @@ def makers(p, view, lo, hi):
 def blame(row, got, q):
     """For a missed target: the layers that make the sound in question."""
     name, where, val, lo, hi, ok = row
+    if name.startswith("4:"):
+        return ""
     at = where.split(" ")[0]
     if name in ("load over lift, dB(A)", "played: load over lift", "cabin: load over lift"):
         v = "cabin" if name.startswith("cabin") else "chase"
@@ -390,13 +394,83 @@ def audit(car, got, gains):
     return rows, facts
 
 
+# ------------------------------------------------------------- four cylinders
+# Published figures for cars with four cylinders, none from our recordings:
+# REFERENCE.md section 4a, letters as there.  value(rpm) for 2000 / 3000 /
+# 4500 / 6000 rpm at full load; (lo, hi) is the room allowed round it.
+FOUR_RPM = (2000, 3000, 4500, 6000)
+FOURS = {
+    "4: tail pipe at 0.5 m, dB(A)": ((87, 92, 99.5, 107), -12, 6),       # A: ceilings of a family car
+    "4: intake at 0.1 m, dB(A)": ((95, 100, 107.5, 115), -15, 8),        # A
+    "4: cabin, dB(A)": ((62, 67.5, 74, 80), -6, 8),                      # between A and B; a hot hatch peaks at 88 (C)
+    "4: cabin, load over lift": ((10, 10, 10, 10), -5, 6),               # A
+    "4: engine at 1 m re Ricardo": ((0, 0, 0, 0), -6, 6),                # REFERENCE section 3
+    "4: tail, dB per 1000 rpm": (5, -2.5, 3),                            # A 5, E 5.4
+    "4: intake, dB per 1000 rpm": (5, -2.5, 3),                          # A 5, E 5.4
+    "4: cabin, dB per 1000 rpm": (4.4, -1.9, 2.6),                       # A 5, B 3.75
+    "4: cabin order 2 re all, dB(A)": (-5, None, 2),                     # A under -3, B under -5 but for the boom
+    "4: cabin order 2, 2000 to 6000": (40, -25, None),                   # D: +37..40 dB on one car
+    "4: cabin, intake re exhaust": (0, -12, None),                       # B: the intake is a main source
+    "4: cabin idle, dB(A)": (41, -5, 5),                                 # C: 38-45
+}
+
+
+def four_points():
+    return {"%d%s" % (n, "LO"[1 - ped]): (n, float(ped), 1.5, 1.0) for n in FOUR_RPM for ped in (1, 0)}
+
+
+def order_level(x, sr, phase, o=2.0):
+    """Level of one order in dB(A) re 20 uPa, at the crank's own angle."""
+    z = np.mean((x - x.mean()) * np.exp(-4j * np.pi * o * phase))
+    hz = o * 2 * (phase[-1] - phase[0]) * sr / len(x)
+    return M.db(2 * abs(z) ** 2 / P0 ** 2) + float(M.a_weight(np.array([hz]))[0])
+
+
+def fours(got, idle):
+    """`got`: four_points() of a four; -> rows as audit()."""
+    rows = []
+    level = lambda x: level_a(x, SR) - M.db(P0 ** 2)
+
+    def row(name, where, val, i=None):
+        mid, lo, hi = FOURS[name]
+        mid = mid if i is None else mid[i]
+        lo, hi = (None if e is None else mid + e for e in (lo, hi))
+        rows.append((name, where, float(val), lo, hi, (lo is None or val >= lo) and (hi is None or val <= hi)))
+
+    L = [got["%dL" % n] for n in FOUR_RPM]
+    tail = [level(p.ch["src_tips"]) + 6.0 for p in L]
+    mouth = [level(p.ch["src_intake"] + p.ch["src_at_intake"]) + 20.0 for p in L]
+    cab = [p.dba("cabin") for p in L]
+    two = [order_level(p.ear("cabin"), p.sr, p.phase) for p in L]
+    for i, (n, p) in enumerate(zip(FOUR_RPM, L)):
+        row("4: tail pipe at 0.5 m, dB(A)", "%d" % n, tail[i], i)
+        row("4: intake at 0.1 m, dB(A)", "%d" % n, mouth[i], i)
+        row("4: cabin, dB(A)", "%d" % n, cab[i], i)
+        row("4: cabin, load over lift", "%d" % n, cab[i] - got["%dO" % n].dba("cabin"), i)
+        parts = [level(p.ch["src_" + c]) for c in ("block", "header_shell", "intake_shell", "pipe_shell", "gearbox")]
+        bore = p.info.get("bore_mm")
+        if bore:
+            want = 50 * np.log10(n / 60) + 60 * np.log10(bore) - 116.5
+            row("4: engine at 1 m re Ricardo", "%d" % n, M.db(sum(10 ** (np.array(parts) / 10))) - want, i)
+    slope = lambda y: np.polyfit(np.array(FOUR_RPM) / 1000.0, y, 1)[0]
+    row("4: tail, dB per 1000 rpm", "", slope(tail))
+    row("4: intake, dB per 1000 rpm", "", slope(mouth))
+    row("4: cabin, dB per 1000 rpm", "", slope(cab))
+    row("4: cabin order 2 re all, dB(A)", "mean", np.mean(np.array(two) - cab))
+    row("4: cabin order 2, 2000 to 6000", "", two[-1] - two[0])
+    row("4: cabin, intake re exhaust", "mean",
+        np.mean([M.db(10 ** (p.dba("cabin", "intake") / 10) + 10 ** (p.dba("cabin", "boost") / 10)) - p.dba("cabin", "exhaust") for p in L]))
+    row("4: cabin idle, dB(A)", "", idle)
+    return rows
+
+
 def text(rows, every, why=lambda row: ""):
     lines = []
     for row in rows:
         name, where, val, lo, hi, ok = row
         if every or not ok:
             want = ("%g .. %g" % (lo, hi)) if None not in (lo, hi) else ("over %g" % lo if hi is None else "under %g" % hi)
-            lines.append(("   %-5s %-26s %-13s %8.2f   want %-14s %s" % (
+            lines.append(("   %-5s %-31s %-13s %8.2f   want %-14s %s" % (
                 "ok" if ok else "MISS", name, where, val, want, "" if ok else why(row))).rstrip())
     return lines
 
@@ -471,6 +545,8 @@ def selftest():
     amp = 1 + 0.1 * rng.standard_normal(60)
     v = variation(body * amp[ph.astype(int)], SR, ph)
     check("10 % scatter reads as 0.1", abs(v - 0.1) < 0.03, v)
+    v = order_level(P0 * np.sqrt(2) * np.sin(2 * np.pi * 50 * t), SR, ph, 1.0)
+    check("order level of 0 dB at 50 Hz is its A weight", abs(v + 30.2) < 0.3, v)
     check("LUFS of a full-scale 1 kHz sine on one ear: -3.0", abs(lufs([np.sin(2 * np.pi * 997 * t)], SR) + 3.01) < 0.35,
           lufs([np.sin(2 * np.pi * 997 * t)], SR))
     print("%d wrong" % len(bad))
@@ -497,10 +573,12 @@ def main():
         for c in cars:
             p = points(fleet[c])
             jobs[c] = ({n: ex.submit(Point, exe, c, *v) for n, v in p.items()},
+                       {n: ex.submit(Point, exe, c, *v) for n, v in four_points().items()}
+                       if len(fleet[c]["cylinders"]) == 4 and not fleet[c]["is_rotary"] else {},
                        ex.submit(subprocess.run, [exe, c, "--gains", ",".join("%g" % v[0] for v in p.values())],
                                  capture_output=True, text=True))
         for c in cars:
-            pts, g = jobs.pop(c)
+            pts, extra, g = jobs.pop(c)
             try:
                 got = {n: f.result() for n, f in pts.items()}
                 g = json.loads(g.result().stdout)["gains"]
@@ -508,6 +586,10 @@ def main():
                 print("== %s FAILED: %s" % (c, exc))
                 continue
             rows, fx = audit(c, got, dict(zip(got, g)))
+            if extra:
+                for p in extra.values():
+                    p.result().info["bore_mm"] = fleet[c]["cylinders"][0]["bore"] * 1000
+                rows += fours({n: p.result() for n, p in extra.items()}, fx["cab"]["idle"])
             miss = [r for r in rows if not r[-1]]
             for r in rows:
                 n = count.setdefault(r[0], [0, 0, []])
@@ -539,8 +621,8 @@ def main():
                 "ok" if other[0] > own else "MISS", c, own, other[0], other[1]))
     print("== per target: pass / all, and the misses")
     for n, (p, t, m) in count.items():
-        print("   %-26s %3d / %-3d %s" % (n, p, t, ", ".join(m)))
-    print("   %-26s %3d / %d" % ("all", sum(v[0] for v in count.values()), sum(v[1] for v in count.values())))
+        print("   %-31s %3d / %-3d %s" % (n, p, t, ", ".join(m)))
+    print("   %-31s %3d / %d" % ("all", sum(v[0] for v in count.values()), sum(v[1] for v in count.values())))
 
 
 if __name__ == "__main__":

@@ -4,7 +4,8 @@
 use crate::afterfire::Zone;
 use crate::line::LineSpec;
 use crate::net::{a, b, Feed, Net};
-use crate::nodes::{Branch, Gate, Junction, Loss, Mouth, Rim, UNSTEADY};
+use crate::nodes::{Branch, Gate, Junction, Loss, Mouth, WHEEL_LONG};
+use crate::shell::{self, Hole, Shape};
 use crate::sizes::{port_cyl, BoxKind, Header, Silencer, Sizes};
 use crate::thermo::{gamma, LHV, R_GAS};
 use crate::warmth::{c2_ref, T_REF};
@@ -17,17 +18,26 @@ const T_START: f64 = 400.0;
 
 /// Flow resistance of the packing between perforated tube and shell, radial
 /// (Pa s/m, hot).  Glass or basalt wool of 100-150 kg/m^3 has 15-30 kPa s/m^2
-/// cold; 40 mm of it, at 700 K (viscosity x 1.8, see net::T_WOOL): 1100-2200.  Low end, and a
-/// little under it for wool that has seen some service.
+/// cold; 40 mm of it, at 700 K (viscosity x 1.8, see net::T_WOOL): 1100-2200.  Low
+/// end, and a little under it for wool that has seen some service.
+/// OPEN: on a test bench a fresh box stops 27-43 dB at 1-2 kHz (I. Lee, thesis, Ohio
+/// State 2005, fig. 7.18), this one 11-16; 400-500 here would match it.  But then
+/// ek9 and gdb keep under 0.05 % of their sound above 2 kHz, and recorded cars have
+/// 0.05-3 %: some way round the wool is missing, and until it is found the recordings
+/// decide.
 const PACKING: f64 = 1000.0;
+/// Pieces the tube is cut into, one patch of wool between two of them (m).  Alike,
+/// they would all lie in the nodes of one and the same standing wave and let it
+/// pass (a whistle at 4.8 kHz on ek9): they alternate by `PATCHY`.  At most four,
+/// for the computer's sake.
+const PATCH: f64 = 0.12;
+const PATCHY: f64 = 0.3;
+/// The same for a box an open flap leads past.  Half of the sound that never met the
+/// wool is only 6 dB down, however good the wool is: few patches of a wall this
+/// tight stop at 6-10 dB, from 500 Hz up.  Estimate, 700-1500.
+const PACKING_PAST: f64 = 1000.0;
+const PATCH_PAST: f64 = 0.12;
 const PACK_THICKNESS: f64 = 0.042;
-
-/// Length over root of throat area of the passage through a turbine: volute
-/// tongue to wheel exit is 0.09-0.15 m of narrowing scroll and blades for a
-/// throat of 1.9e-4 m^2 (a 1.5 l engine's), and housings scale.  6.5-11.  The
-/// gas in it cannot jump back and forth with every wave; the hard-driven flow
-/// at full load, whose resistance is ten times higher, hardly notices.
-const GATE_MASS: f64 = 8.0;
 
 /// Wall loss re Kirchhoff's for a smooth pipe.  Measured on steel tubes it is
 /// 1.00-1.10 (Peters et al. 1993, Allam and Abom 2006): the sound's own wall
@@ -38,6 +48,11 @@ const DRAWN: f64 = 1.1;
 /// The one piece with the corrugated decoupler in it, 0.1-0.2 m of bellows in
 /// the front pipe: estimate, 1.4-2.5.
 const FLEX: f64 = 1.8;
+
+/// Entry loss of a tail pipe that starts inside a chamber.  The end is flared to
+/// save back pressure (e.g. patent EP 0168365): 0.12-0.25 for edges rounded at
+/// 0.1-0.05 of the bore, 0.5 for a sharp one.  Estimate, 0.12-0.5.
+const FLARED: f64 = 0.25;
 
 pub struct Exhaust {
     pub net: Net,
@@ -86,6 +101,9 @@ struct Builder<'x> {
     /// crest height to expect in the part being built (Pa)
     crest: f64,
     s: &'x Sizes,
+    /// a chamber whose way out has not been built yet: shape, way in (hole,
+    /// loss, narrow end), its first line
+    open: Option<(Shape, Hole, (usize, usize), usize)>,
 }
 
 impl Builder<'_> {
@@ -104,6 +122,12 @@ impl Builder<'_> {
     /// bend (K = 0.2) every half metre.
     fn pipe_k(length: f64, area: f64) -> f64 {
         0.025 * length / (2.0 * (area / PI).sqrt()) + 0.4 * length
+    }
+    /// What of it makes noise: the bends; the friction of a straight pipe a fifth
+    /// as much per loss (VDI 2081's 7 + 50 lg v + 10 lg S - 2 - 26 lg(1.14 +
+    /// 0.02 f / v) dB in an octave, against `noise::SHED` for ten diameters of it).
+    fn shedding(length: f64, area: f64) -> f64 {
+        0.2 * 0.025 * length / (2.0 * (area / PI).sqrt()) + 0.4 * length
     }
     /// Losses of the lines that END at a merge: their friction and bends,
     /// the turn out of the head (K = 0.3), and the jet mixing into a pipe
@@ -129,24 +153,25 @@ impl Builder<'_> {
         // filters (15 Hz, 700 K): it is what lets a long pipe stop breathing
         // once the flow has stopped.
         let alpha = (PI * 15.0 * 6e-5f64).sqrt() / ((area / PI).sqrt() * 530.0);
-        let mut n = Loss::new(b(prev), a(l), 2.0 * alpha * length * 530.0 / area * T_REF / 700.0, k, k, small).noisy(seed, UNSTEADY, self.sr);
-        // the turbulence of a smooth run of pipe is far weaker than an edge's
+        let mut n = Loss::new(b(prev), a(l), 2.0 * alpha * length * 530.0 / area * T_REF / 700.0, k, k, small).noisy(seed, Builder::shedding(length, small), self.sr);
         n.ks = ks;
-        n.unsteady *= (0.25 + k + ks).min(1.0);
+        if area > small {
+            n.meets = 0.5 * (small + area) / area;
+        }
         self.net.losses.push(n);
         l
     }
-    /// The last pipe opens into, or out of, a box: `end` is the narrow side.
-    fn rim(&mut self, end: usize, small: f64, wide: f64) {
-        if let Some(n) = self.net.losses.last_mut() {
-            n.rim = Some(Rim::new(end, small, wide, self.sr));
-        }
+    /// The last pipe opens into chamber `line` of this shape: `end` is the narrow
+    /// side.
+    fn way_in(&mut self, shape: Shape, end: usize, place: [f64; 2], line: usize) {
+        let hole = shape.hole(self.net.lines[end / 2].area, place);
+        self.open = Some((shape, hole, (self.net.losses.len() - 1, end), line));
     }
-    /// Tail pipe `next`, if `box_` before it is a chamber and no pipe.
-    fn way_out(&mut self, box_: usize, next: usize) {
-        let (wide, small) = (self.net.lines[box_].area, self.net.lines[next].area);
-        if wide > 2.5 * small {
-            self.rim(a(next), small, wide);
+    /// The last pipe, `next`, leads out of the open chamber, if there is one.
+    fn way_out(&mut self, next: usize, place: [f64; 2]) {
+        if let Some((shape, hole, first, line)) = self.open.take() {
+            let out = shape.hole(self.net.lines[next].area, place);
+            self.net.chamber(shape, [hole, out], shell::REACH, [first, (self.net.losses.len() - 1, a(next))], line);
         }
     }
     /// A catalyst or filter can and the pipe behind it: a brick of fine
@@ -175,22 +200,26 @@ impl Builder<'_> {
     }
     /// Straight-through perforated tube with packing around it: the packing
     /// is a resistance into a volume, repeated along the tube.
-    fn packed(&mut self, prev: usize, volume: f64, area: f64, rated: f64) -> usize {
+    fn packed(&mut self, prev: usize, k: &Silencer, area: f64, rated: f64) -> usize {
+        let volume = k.volume;
+        let (patch, patchy, least, most, packing) = if k.past { (PATCH_PAST, 0.0, 1, 4, PACKING_PAST) } else { (PATCH, PATCHY, 1, 4, PACKING) };
         let r = (area / PI).sqrt();
         let ring = PI * ((r + PACK_THICKNESS).powi(2) - r * r);
         let length = (volume / ring).clamp(0.12, 0.65);
-        let n = ((length / 0.12).round() as usize).clamp(1, 4);
-        let seg = length / (n as f64 + 1.0);
-        let mut l = self.pipe(prev, seg, area, 0.05, rated);
-        for _ in 0..n {
-            let next = self.line(seg, area, Feed::Lines(vec![l]), rated);
+        let n = ((length / patch).round() as usize).clamp(least, most);
+        // the unevenness dies out along the box; what it adds goes round
+        let part = |i: usize| 1.0 + patchy * (1.0 - i as f64 / (n as f64 + 1.0)) * if i % 2 == 0 { 1.0 } else { -1.0 };
+        let seg = length / (0..=n).map(part).sum::<f64>();
+        let mut l = self.pipe(prev, seg * part(0), area, 0.05, rated);
+        for i in 1..=n {
+            let next = self.line(seg * part(i), area, Feed::Lines(vec![l]), rated);
             let j = self.net.junction(vec![b(l), a(next)], 0.0, l);
             let wall = 2.0 * PI * r * length / n as f64;
             // isothermal inside the wool: gamma times the compliance
             let v = volume / n as f64 * 0.95 * 1.33;
             let t = self.net.lines[l].t;
             let rho = P_ATM / (R_GAS * T_REF);
-            let br = Branch::new(0.0, PACKING / (rho * wall), v / c2_ref(t), self.sr);
+            let br = Branch::new(0.0, packing / (rho * wall), v / c2_ref(t), self.sr);
             self.net.branch(j, br, v, l);
             l = next;
         }
@@ -205,11 +234,11 @@ impl Builder<'_> {
         let length = volume / shell;
         let tube = area * self.s.tube_ratio;
         let c1 = self.pipe(prev, 0.42 * length, shell, 1.0, rated);
-        self.rim(b(prev), area, shell);
+        self.way_in(Shape::oval(shell, 0.42 * length), b(prev), shell::INLET, c1);
         let t = self.pipe(c1, 0.55 * length, tube, 0.5, rated);
-        self.rim(a(t), tube, shell);
+        self.way_out(t, shell::TRANSFER);
         let c2a = self.pipe(t, 0.29 * length, shell, 1.0, rated);
-        self.rim(b(t), tube, shell);
+        self.way_in(Shape::oval(shell, 0.58 * length), b(t), shell::TRANSFER, c2a);
         let c2b = self.line(0.29 * length, shell, Feed::Lines(vec![c2a]), rated);
         let j = self.net.junction(vec![b(c2a), a(c2b)], 0.0, c2a);
         let v = c.muffler_volume_m3.max(3e-4);
@@ -225,13 +254,23 @@ impl Builder<'_> {
     fn silencer(&mut self, prev: usize, k: &Silencer, area: f64, c: &Cfg, rated: f64) -> (usize, usize) {
         match k.kind {
             BoxKind::Packed => {
-                let l = self.packed(prev, k.volume, area, rated);
+                let l = self.packed(prev, k, area, rated);
                 (l, l)
             }
             BoxKind::Chambered => self.chambered(prev, k.volume, area, c, rated),
         }
     }
 }
+
+/// Throat of the turbine and the opening of an internal wastegate beside it.
+fn set_gate(g: &mut Gate, turbine: f64, gate: f64) {
+    g.area = turbine + gate;
+    g.hole = gate / (g.area + 1e-9);
+}
+
+#[cfg(test)]
+#[path = "exhaust_stand.rs"]
+mod stand;
 
 /// Length a box takes out of the pipe run (m).
 fn box_length(k: &Silencer, area: f64) -> f64 {
@@ -254,6 +293,7 @@ impl Exhaust {
             rough: DRAWN,
             crest: 5e4,
             s,
+            open: None,
         };
         let per_port = s.rated / rig.ports as f64;
         let rated_c = s.rated / n_col as f64;
@@ -377,7 +417,7 @@ impl Exhaust {
                 let d = bld.line(0.15, s.branch_area, Feed::Lines(vec![lead]), rated_c);
                 // guide vanes run full and smooth: a steadier flow than a valve's
                 let mut g = Gate::new(Some(b(lead)), a(d), crate::thermo::HOT, 0.005, zone_seed ^ 77, sr);
-                g.mass = GATE_MASS * sr;
+                g.mass = WHEEL_LONG * sr;
                 if s.screamer && x.screamer.is_none() {
                     // 38-45 mm gate, half a metre of open pipe
                     let r = 0.020;
@@ -465,7 +505,9 @@ impl Exhaust {
                 let (e, tap) = bld.silencer(l, k, s.main_area, c, flow);
                 l = e;
                 if i + 1 < s.boxes.len() {
-                    l = bld.pipe(l, share[2] * pipe * uneven, s.main_area, 0.1, flow);
+                    let k = if bld.open.is_some() { 0.5 } else { 0.1 };
+                    l = bld.pipe(l, share[2] * pipe * uneven, s.main_area, k, flow);
+                    bld.way_out(l, shell::OUTLET);
                 } else if x.box_tap.is_none() {
                     x.box_tap = Some(a(tap));
                 }
@@ -473,6 +515,13 @@ impl Exhaust {
             // where unburnt fuel can gather with no catalyst to eat it
             if !s.cat {
                 let v = 0.5 * s.run * s.main_area + s.boxes.iter().map(|k| match k.kind { BoxKind::Chambered => k.volume, _ => 0.0 }).sum::<f64>();
+                if bld.open.is_some() {
+                    // out of the last chamber first
+                    let out = bld.line(0.05, s.main_area, Feed::Lines(vec![l]), flow);
+                    bld.net.losses.push(Loss::new(b(l), a(out), 0.0, 0.1, 0.1, s.main_area));
+                    bld.way_out(out, shell::OUTLET);
+                    l = out;
+                }
                 let next = bld.line(0.05, s.main_area, Feed::Lines(vec![l]), flow);
                 let j = bld.net.junction(vec![b(l), a(next)], 0.0, next);
                 l = next;
@@ -492,7 +541,12 @@ impl Exhaust {
             let split = if n_tips > 1 {
                 let l2 = bld.line(0.05, s.main_area, Feed::Lines(vec![l]), flow);
                 bld.net.losses.push(Loss::new(b(l), a(l2), 0.0, 0.1, 0.1, s.main_area));
-                bld.way_out(l, l2);
+                bld.way_out(l2, shell::OUTLET);
+                // one flap shuts one of the tails behind this fork; for both of
+                // them together that is what it is for a single pipe below
+                if !s.boxes.is_empty() {
+                    x.flap.push((bld.net.losses.len() - 1, s.main_area));
+                }
                 Some(l2)
             } else {
                 None
@@ -503,10 +557,20 @@ impl Exhaust {
                 let mut t = if split.is_some() {
                     let t = bld.line(len, tail_area, Feed::Lines(vec![l]), flow / n_tips as f64);
                     heads.push(a(t));
+                    if !s.boxes.is_empty() {
+                        x.tails.push(t);
+                    }
                     t
                 } else {
-                    let t = bld.pipe(l, len, tail_area, if s.boxes.is_empty() { 0.1 } else { 0.5 }, flow);
-                    bld.way_out(l, t);
+                    // the tube of a packed box runs on, with the same joint as at
+                    // its front; out of a chamber the gas has to turn round an edge
+                    let edge = match s.boxes.last().map(|k| k.kind) {
+                        Some(BoxKind::Chambered) => FLARED,
+                        Some(BoxKind::Packed) => 0.05,
+                        None => 0.1,
+                    };
+                    let t = bld.pipe(l, len, tail_area, edge, flow);
+                    bld.way_out(t, shell::OUTLET);
                     if !s.boxes.is_empty() {
                         x.flap.push((bld.net.losses.len() - 1, bld.net.losses.last().map_or(tail_area, |n| n.area)));
                         x.tails.push(t);
@@ -560,9 +624,19 @@ impl Exhaust {
         for (l, area) in &self.flap {
             // written as a smaller passage, because that is what glides
             let n = &mut self.net.losses[*l];
+            n.bore = area * open;
             n.area = area * open / (1.0 + 0.6 / (n.k[0] + n.ks) * (1.0 / open - 1.0)).sqrt();
         }
         self.net.control(n);
+        for c in 0..self.turbine.len() {
+            if let Some(g) = self.turbine[c] {
+                let (up, down) = (&self.net.lines[self.lead[c]], &self.net.lines[self.down[c]]);
+                // (what stands in the throat is near the pressure behind it, or at
+                // half of the pressure before it once that is more)
+                let p = (P_ATM + down.mean_p()).max(0.53 * (P_ATM + up.mean_p()));
+                self.net.gates[g].control(down.mean_flow(), up.t, p, n);
+            }
+        }
         for c in 0..self.ports.len() {
             let (mut s, mut f) = (0.0, 0.0);
             for p in &self.ports[c] {
@@ -619,7 +693,7 @@ impl Exhaust {
                 gate.area = self.turb_area[c];
                 gate.vent_area = self.gate_area[c];
             } else {
-                gate.area = self.turb_area[c] + self.gate_area[c];
+                set_gate(gate, self.turb_area[c], self.gate_area[c]);
                 gate.vent_area = 0.0;
             }
         }

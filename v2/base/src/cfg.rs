@@ -11,6 +11,9 @@
 //! the older `variable_valve`, `valve_lift` and `header_type` are only labels
 //! (and sometimes wrong ones); sources stand beside the numbers in
 //! engine_sim/presets.py, `_VALVE_GEAR` and `_HEADERS`.  Not given = a rule.
+//! So do `silencer_layout`, `bank_joint` and `real_*`
+//! (`_SILENCERS`, `_AS_BUILT`).  A `real_*` figure takes the place of the field
+//! of that name that the classic keeps reading: see `Cfg::as_built`.
 
 use crate::json::Json;
 
@@ -56,7 +59,7 @@ macro_rules! cfg {
                 if cylinders.is_empty() || cylinders.len() > crate::MAX_CYL {
                     return Err(format!("{} cylinders", cylinders.len()));
                 }
-                Ok(Cfg {
+                let mut c = Cfg {
                     name: j.get("name").and_then(|v| v.str()).unwrap_or("?").to_string(),
                     cylinders,
                     gear_ratios: j.get("gear_ratios").and_then(|v| v.arr())
@@ -66,7 +69,9 @@ macro_rules! cfg {
                     $($n: j.get(stringify!($n)).and_then(|v| v.num()).unwrap_or($nd),)*
                     $($b: j.get(stringify!($b)).and_then(|v| v.boolean()).unwrap_or($bd),)*
                     $($t: j.get(stringify!($t)).and_then(|v| v.str()).unwrap_or($td).to_string(),)*
-                })
+                };
+                c.as_built();
+                Ok(c)
             }
         }
     };
@@ -101,6 +106,7 @@ cfg! {
         cam_switch_rpm = 0.0, cam_switch_load = 0.0,
         valves_per_cyl = 4.0, throttle_bore_mm = 0.0, vtec_rpm = 0.0,
         wall_thickness_mm = 0.0, cat_cells_cpsi = 400.0, intake_runner_m = 0.3,
+        real_power_kw = 0.0,
     }
     flag {
         hot_v = false, flex_pipe = false, anti_lag = false, bov_flutter = false,
@@ -108,9 +114,10 @@ cfg! {
         mgu_h = false, open_cockpit = false, individual_throttle = false,
         balance_shaft = false, integrated_manifold = false, is_rotary = false,
         is_w = false, is_radial = false, has_gpf = false, has_cat = true, straight_cut = false,
+        real_ball_bearing = false, real_no_balance = false,
     }
     text {
-        gearbox_type = "dct", muffler_type = "reflective", wastegate = "internal",
+        gearbox_type = "dct", muffler_type = "reflective", silencer_layout = "", bank_joint = "", wastegate = "internal",
         induction = "na", induction_subtype = "", turbo_layout = "", bov = "",
         intake_filter = "airbox", exhaust_grouping = "bank", engine_layout = "front",
         header_type = "auto", header_layout = "", cam_switch = "", valvetrain = "dohc", variable_valve = "", injection = "port",
@@ -120,6 +127,15 @@ cfg! {
 }
 
 impl Cfg {
+    /// The figures of the real car, where the classic's field says something
+    /// else and has to go on saying it.
+    fn as_built(&mut self) {
+        if self.real_power_kw > 0.0 {
+            self.power_limit_kw = self.real_power_kw;
+        }
+        self.turbo_ball_bearing |= self.real_ball_bearing;
+        self.balance_shaft &= !self.real_no_balance;
+    }
     pub fn parse(text: &str) -> Result<Cfg, String> {
         Cfg::from_json(&Json::parse(text)?)
     }
@@ -165,6 +181,21 @@ impl Cfg {
     /// low-speed one and a high-speed one.
     pub fn switched_by_load(&self) -> bool {
         self.cam_switch_load > 0.0 && self.cam_switch_rpm <= 0.0
+    }
+    /// Injection and plate run by a torque-based ecu (about 1998 on): direct
+    /// injection or a cam phaser gives it away.
+    pub fn modern_ecu(&self) -> bool {
+        !self.is_diesel() && !matches!(self.injection.as_str(), "carb" | "mech") && (self.direct_injection() || self.has_phaser())
+    }
+    pub fn direct_injection(&self) -> bool {
+        matches!(self.injection.as_str(), "direct" | "dual" | "piezo")
+    }
+    /// A flap in the exhaust: a figure says so, or it is a modern sports car.
+    pub fn exhaust_flap(&self) -> bool {
+        self.muffler_valve_rpm > 0.0
+            || (self.modern_ecu() && self.has_cat && self.exhaust_openness >= 0.55 && self.vehicle_mass < 2300.0
+                // small port-injected engines are from before they were common
+                && self.displacement() * 1e3 > if self.direct_injection() { 1.9 } else { 3.0 })
     }
     /// Speed at which the big lobe takes over.
     pub fn switch_rpm(&self) -> f64 {
@@ -241,6 +272,19 @@ mod tests {
         c.cam_ex_phase_deg = 0.0;
         assert_eq!(c.phaser_range(), (0.0, 40.0));
         assert_eq!(c.switched_sides(), (false, false));
+    }
+
+    #[test]
+    fn a_figure_of_the_real_car_goes_before_the_classic_s() {
+        let cyl = r#""cylinders":[{"bore":0.1,"stroke":0.1,"rod_length":0.15,"compression_ratio":10}]"#;
+        let old = r#""power_limit_kw":100"#;
+        let get = |more: &str| {
+            let c = Cfg::parse(&format!("{{{cyl},{old}{more}}}")).unwrap();
+            (c.power_limit_kw, c.turbo_ball_bearing)
+        };
+        assert_eq!(get(""), (100.0, false));
+        assert_eq!(get(r#","real_power_kw":0.0"#), (100.0, false));
+        assert_eq!(get(r#","real_power_kw":150,"real_ball_bearing":true"#), (150.0, true));
     }
 
     #[test]

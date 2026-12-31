@@ -5,11 +5,12 @@
 //! of what it is bolted to.  The intake manifold is also blown up and sucked
 //! in by the pressure inside it.
 
-use crate::casting::{At, STATIONS};
+use crate::casting::{head_side, At, STATIONS};
 use crate::material::{Material, ALUMINIUM, MAGNESIUM, NYLON_GF, STEEL};
 use crate::modal::{hands_back, plate_hz, Bank, Builder, Host};
 use crate::radiate::{gain, plate_sigma, Monopole};
 use crate::size::Size;
+use v2_base::bus::{FACES, FRONT, SUMP};
 use v2_base::dsp::Rng;
 use v2_base::{Cfg, Kind, Rig};
 
@@ -32,16 +33,19 @@ struct Plate {
     /// inside pressure works on it
     blown: bool,
     count: usize,
+    /// which side of the engine it sounds from (`INTAKE`: the manifold's own)
     out: usize,
 }
+
+const INTAKE: usize = FACES;
 
 pub struct Covers {
     bank: Bank,
     last: [f32; STATIONS],
     force: [f32; INPUTS],
-    out: [f32; 2],
+    out: [f32; FACES + 1],
     sr: f32,
-    hp: [Monopole; 2],
+    hp: [Monopole; FACES + 1],
 }
 
 impl Covers {
@@ -74,7 +78,7 @@ impl Covers {
                 on: vec![(f, 0.5), (r, 0.5)],
                 blown: false,
                 count: 14,
-                out: 0,
+                out: head_side(heads == 2, b == 1),
             });
         }
         if rig.kind != Kind::Radial {
@@ -108,7 +112,7 @@ impl Covers {
                     on: vec![(At::SumpF, 0.6), (At::SumpR, 0.4)],
                     blown: false,
                     count,
-                    out: 0,
+                    out: SUMP,
                 });
             }
         }
@@ -125,7 +129,7 @@ impl Covers {
             on: vec![(At::Front, 1.0)],
             blown: false,
             count: 8,
-            out: 0,
+            out: FRONT,
         });
         // Plenum: a shell about as big as the engine's displacement (individual
         // throttles: an airbox lid of the same size, moulded).
@@ -147,29 +151,33 @@ impl Covers {
             on: vec![(At::HeadLF, 0.5), (At::HeadLR, 0.5)],
             blown: true,
             count: 12,
-            out: 1,
+            out: INTAKE,
         });
 
         let radius = |p: f64| crate::radiate::sphere_radius(p);
-        let hp = [Monopole::new(radius(size.length * 0.3), sr), Monopole::new(radius(2.0 * long * std::f64::consts::PI * round), sr)];
-        let mut b = Builder::new(sr, INPUTS, 2);
+        let mut hp = [Monopole::new(radius(size.length * 0.3), sr); FACES + 1];
+        hp[INTAKE] = Monopole::new(radius(2.0 * long * std::f64::consts::PI * round), sr);
+        let mut b = Builder::new(sr, INPUTS, FACES + 1);
         for p in &plates {
             p.lay(&mut b, &hp, hosts, rng);
         }
-        Covers { bank: b.build(), last: [0.0; STATIONS], force: [0.0; INPUTS], out: [0.0; 2], sr: sr as f32, hp }
+        Covers { bank: b.build(), last: [0.0; STATIONS], force: [0.0; INPUTS], out: [0.0; FACES + 1], sr: sr as f32, hp }
     }
 
     /// Casting velocities at the stations and the plenum's sound pressure in;
-    /// (engine covers, intake shell) in Pa at 1 m out.
+    /// (engine covers by side, intake shell) in Pa at 1 m out.
     #[inline]
-    pub fn step(&mut self, v: &[f32], plenum: f32) -> (f32, f32) {
+    pub fn step(&mut self, v: &[f32], plenum: f32) -> ([f32; FACES], f32) {
         for i in 0..STATIONS {
             self.force[i] = (v[i] - self.last[i]) * self.sr;
             self.last[i] = v[i];
         }
         self.force[STATIONS] = plenum;
         self.bank.step(&self.force, &mut self.out);
-        (self.hp[0].run(self.out[0]), self.hp[1].run(self.out[1]))
+        (std::array::from_fn(|i| self.hp[i].run(self.out[i])), self.hp[INTAKE].run(self.out[INTAKE]))
+    }
+    pub fn list(&self) -> Vec<(f64, f64)> {
+        self.bank.list.clone()
     }
     pub fn modes(&self) -> usize {
         self.bank.len
@@ -177,7 +185,7 @@ impl Covers {
 }
 
 impl Plate {
-    fn lay(&self, b: &mut Builder, hp: &[Monopole; 2], hosts: &[Host], rng: &mut Rng) {
+    fn lay(&self, b: &mut Builder, hp: &[Monopole; FACES + 1], hosts: &[Host], rng: &mut Rng) {
         // the lowest `count` modes, sorted by pitch
         let mut list = Vec::new();
         for m in 1..=8usize {
@@ -210,7 +218,7 @@ impl Plate {
                 // plate's 4/(pi^2 m n) a b
                 s[STATIONS] = 0.3 * 0.405 * odd(m) * odd(n) / (m * n) as f64 * self.a * self.b * fit.min(1.0);
             }
-            let mut o = [0.0; 2];
+            let mut o = [0.0; FACES + 1];
             let sigma = plate_sigma(f, self.a, self.b, m, n);
             o[self.out] = sign * 0.5 * gain(self.a * self.b, sigma) / hp[self.out].at(f);
             let own = self.mat.eta.max(self.loss);

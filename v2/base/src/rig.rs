@@ -268,6 +268,11 @@ impl Rig {
                 let up: P3 = [0.0, 0.0, 1.0];
                 vec![side(-1.1, 0.4, 3.4, up, all.clone()), side(1.1, 0.4, 3.4, up, all.clone())]
             }
+            // both banks into one pipe under the car, and out on both sides
+            Body::Car if dual && c.bank_joint == "y" => vec![
+                side(-0.5, -2.2, 0.33, back, all.clone()),
+                side(0.5, -2.2, 0.33, back, all.clone()),
+            ],
             Body::Car if dual => vec![
                 side(-0.5, -2.2, 0.33, back, vec![0]),
                 side(0.5, -2.2, 0.33, back, vec![1]),
@@ -393,6 +398,17 @@ mod tests {
                 assert!((ax.iter().sum::<f64>()).abs() < 1e-9, "{key}: bank not centred");
             }
         }
+    }
+
+    #[test]
+    fn banks_that_join_reach_both_mouths() {
+        let mut c = Cfg::from_fleet(&testkit::fleet(), "r35").unwrap();
+        c.bank_joint = "y".into();
+        let r = Rig::new(&c);
+        assert_eq!(r.tips.len(), 2);
+        assert!(r.tips.iter().all(|t| t.collectors == vec![0, 1]));
+        c.bank_joint = String::new();
+        assert!(Rig::new(&c).tips.iter().all(|t| t.collectors.len() == 1));
     }
 
     #[test]

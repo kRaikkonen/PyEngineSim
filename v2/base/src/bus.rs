@@ -181,12 +181,24 @@ impl Default for GasOut {
     }
 }
 
+/// Sides of the engine a listener can tell apart (in the engine's own frame: the
+/// crank points forward, LEFT and RIGHT as seen by its driver).
+pub const FACES: usize = 5;
+pub const LEFT: usize = 0;
+pub const RIGHT: usize = 1;
+pub const TOP: usize = 2;
+pub const SUMP: usize = 3;
+pub const FRONT: usize = 4;
+
 /// Written by metal::Metal.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct MetalOut {
     // --- through the air, Pa at 1 m ---------------------------------------
     /// block, head, covers, sump (at Rig::engine_pos)
     pub block: f32,
+    /// What of `block` leaves from each side; it is all in `block` already.  The
+    /// rest, block - sum(face), is the engine shaking as a whole.
+    pub face: [f32; FACES],
     /// the exhaust's walls: headers (at the engine) and pipe + silencer shell
     /// (at Rig::exhaust_mid)
     pub header_shell: f32,

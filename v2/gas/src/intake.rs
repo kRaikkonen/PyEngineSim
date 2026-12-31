@@ -4,10 +4,10 @@
 //! valve end.
 
 use crate::line::LineSpec;
-use crate::net::{a, b, Feed, Net};
-use crate::nodes::{Gate, Mouth};
+use crate::net::{a, b, c2, Feed, Net};
+use crate::nodes::{Branch, Gate, Mouth};
 use crate::sizes::Sizes;
-use crate::thermo::COLD;
+use crate::thermo::{COLD, R_GAS};
 use v2_base::{BoostOut, Cfg, GasOut, Rig, P_ATM, T_AMB};
 
 use std::f64::consts::PI;
@@ -19,7 +19,8 @@ pub struct Intake {
     /// plenum junction, where there is one
     plenum: Option<usize>,
     airbox: usize,
-    snorkel: usize,
+    /// the pieces of the way from the mouth to the box
+    snorkel: Vec<usize>,
     /// compressor between mouth and plate: the plate sees the charge pressure
     fed: bool,
     diesel: bool,
@@ -45,6 +46,73 @@ pub struct Intake {
 /// shaft in the way, and never less than what leaks past a shut one.
 pub fn plate_area(share: f64) -> f64 {
     (0.98 * share.clamp(0.0, 1.0)).max(0.001)
+}
+
+/// Loss of an entry out of a box into a duct with a rounded edge: radius a tenth
+/// of the bore, 0.12 (Idelchik, diagram 3-3; a sharp edge 0.5, a trumpet 0.03).
+const ENTRY: f64 = 0.12;
+const TRUMPET: f64 = 0.03;
+
+/// Friction and bends of a duct re its own area: 0.025 per bore of length, and a
+/// right-angle bend every 60 cm (estimate, 40-100); as in the exhaust.
+fn duct_k(length: f64, area: f64) -> f64 {
+    0.025 * length / (2.0 * (area / PI).sqrt()) + 0.4 * length
+}
+
+/// What the ends of lines lose at a box: a jet that leaves a duct for a box of
+/// `volume` keeps nothing of its speed but what Borda gives back, (1 - a / A)^2;
+/// one that enters a duct pays for its edge.  Without this nothing but the wall
+/// and the plate would damp the ducts' half waves.
+fn rims(net: &mut Net, j: usize, volume: f64, entry: f64, skip: Option<usize>) {
+    let wall = volume.powf(2.0 / 3.0);
+    let lines = &net.lines;
+    for x in &mut net.junctions[j].ends {
+        // (the neck behind the plate: the plate's own law, a jet at 0.86 of the
+        // bore that is not recovered, is already the loss of that way out)
+        if skip == Some(x.end) {
+            continue;
+        }
+        let l = &lines[x.end / 2];
+        x.k = [(1.0 - l.area / wall).clamp(0.0, 1.0).powi(2), entry];
+        x.ks = duct_k(l.length, l.area);
+    }
+}
+
+/// Room of a side-branch resonator re its duct's.  The one published size found:
+/// 0.09 l beside a 76 mm main duct, against 490 Hz (Wu et al., SpringerPlus 5:1366,
+/// 2016), so 0.05 of some 40 cm of it.  Estimate, 0.03-0.3: a bigger one takes
+/// more off the resonance and leaves two higher peaks beside it.
+const RESONATOR: f64 = 0.05;
+
+/// The resonance of a hard duct open at both ends is what the makers of intakes
+/// fight: "air column resonance" (US 9737840), with one resonator per frequency
+/// that asks for it (SAE 2016-01-1320).  This is a duct with a Helmholtz
+/// resonator on its side against the half wave of a way of `whole` metres, of
+/// which the duct is the first `length` counted from the box.  It sits in the
+/// middle of that way, where the wave's pressure is highest.  `inwards`: the
+/// duct's end b is at the box, not its end a.  Returns the piece at the box and
+/// the piece at the far end.
+fn tuned(net: &mut Net, spec: impl Fn(f64) -> LineSpec, length: f64, whole: f64, inwards: bool, rated: f64, sr: f64) -> [usize; 2] {
+    let near = (0.5 * whole).clamp(0.2 * length, 0.8 * length);
+    let [l1, l2] = [near, length - near].map(|l| net.line(&spec(l), Feed::Given(1), rated));
+    let (e1, e2) = if inwards { (a(l1), b(l2)) } else { (b(l1), a(l2)) };
+    let area = net.lines[l1].area;
+    let c = c2(T_AMB).sqrt();
+    let volume = RESONATOR * area * length;
+    // neck: 25 mm deep (estimate, 10-50), as wide as the tuning asks for
+    let need = volume * (PI / whole).powi(2);
+    let mut neck = need * 0.025;
+    for _ in 0..30 {
+        neck = need * (0.025 + 1.5 * (neck / PI).sqrt());
+    }
+    let long = (0.025 + 1.5 * (neck / PI).sqrt()) / neck;
+    // Gas passing over the hole makes its resistance: 0.3 rho c M (Guess 1975)
+    // to 0.5 (Heidelberg, Rice and Homyak 1980), at the flow of full load.
+    let mach = rated * R_GAS * T_AMB / (P_ATM * area * c);
+    let br = Branch::new(long, 0.4 * mach * c / neck, volume / c2(T_AMB), sr);
+    let j = net.junction(vec![e1, e2], 0.0, l1);
+    net.branch(j, br, volume, l1);
+    [l1, l2]
 }
 
 impl Intake {
@@ -95,23 +163,41 @@ impl Intake {
             let neck = net.line(&cold(0.07, s.throttle_area), Feed::Given(0), s.rated);
             let mut ends: Vec<usize> = runners.iter().map(|r| b(*r)).collect();
             ends.push(b(neck));
-            plenum = Some(net.junction(ends, s.plenum, neck));
+            let j = net.junction(ends, s.plenum, neck);
+            rims(&mut net, j, s.plenum, ENTRY, Some(b(neck)));
+            plenum = Some(j);
             let up = if fed {
                 None
             } else {
-                let duct = net.line(&cold(if s.pod { 0.10 } else { 0.35 }, 1.1 * s.throttle_area), Feed::Given(1), s.rated);
-                to_box.push(a(duct));
-                Some(b(duct))
+                let long = if s.pod { 0.10 } else { 0.35 };
+                let spec = |l: f64| cold(l, 1.1 * s.throttle_area);
+                let [first, last] = if s.resonators {
+                    // hose and throttle body ring as one
+                    tuned(&mut net, spec, long, long + 0.07, false, s.rated, sr)
+                } else {
+                    [net.line(&spec(long), Feed::Given(1), s.rated); 2]
+                };
+                to_box.push(a(first));
+                Some(b(last))
             };
             net.gates.push(plate(up, a(neck), 0));
         }
         // clean side of the box, and the way out
-        let snorkel = net.line(&cold(s.snorkel, s.snorkel_area), Feed::Given(1), s.rated);
+        let spec = |l: f64| cold(l, s.snorkel_area);
+        let r = (s.snorkel_area / PI).sqrt();
+        let [near, far] = if s.resonators {
+            tuned(&mut net, spec, s.snorkel, s.snorkel + 0.61 * r, true, s.rated, sr)
+        } else {
+            [net.line(&spec(s.snorkel), Feed::Given(1), s.rated); 2]
+        };
         let mut ends = to_box;
-        ends.push(b(snorkel));
+        ends.push(b(near));
         let volume = if s.pod { 0.6e-3 } else { s.airbox };
-        let airbox = net.junction(ends, volume, snorkel);
-        let mut m = Mouth::new(a(snorkel), (s.snorkel_area / PI).sqrt(), sr);
+        let airbox = net.junction(ends, volume, near);
+        rims(&mut net, airbox, volume, if s.itb { TRUMPET } else { ENTRY }, None);
+        let mut snorkel = vec![near, far];
+        snorkel.dedup();
+        let mut m = Mouth::new(a(far), r, sr);
         // filter element at rated flow: ~1 kPa in a road box, a third of it
         // for a race foam or an open cone
         m.r1 = if s.ram || s.pod { 350.0 } else { 1000.0 } / s.rated;
@@ -152,8 +238,10 @@ impl Intake {
             // second inlet port of a two-stage mouth
             let x = ((rpm - self.port2) / 300.0 + 0.5).clamp(0.0, 1.0);
             let k = 1.0 - (-n * self.dt / 0.1).exp();
-            let o = &mut self.net.lines[self.snorkel].open;
-            *o += k * (0.5 + 0.5 * x - *o);
+            for l in &self.snorkel {
+                let o = &mut self.net.lines[*l].open;
+                *o += k * (0.5 + 0.5 * x - *o);
+            }
         }
         self.net.control(n);
         for g in &mut self.net.gates {
@@ -161,6 +249,11 @@ impl Intake {
                 g.t[0] = t;
             }
         }
+    }
+
+    /// pressure in the airbox, behind the filter, re ambient (Pa)
+    pub fn upstream(&self) -> f64 {
+        self.net.junctions[self.airbox].p
     }
 
     pub fn temperature(&self, port: usize) -> f64 {

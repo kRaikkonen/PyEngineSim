@@ -138,6 +138,7 @@ impl Builder {
                 })
                 .collect(),
             order,
+            list: self.modes,
             hist: vec![[0.0; 2]; self.inputs],
             diff: vec![0.0; self.inputs.next_multiple_of(4)],
             len,
@@ -171,6 +172,8 @@ pub struct Bank {
     hist: Vec<[f32; 2]>,
     diff: Vec<f32>,
     pub len: usize,
+    /// pitch and loss of every mode, for reports
+    pub list: Vec<(f64, f64)>,
     #[cfg(target_arch = "x86_64")]
     wide: bool,
 }
