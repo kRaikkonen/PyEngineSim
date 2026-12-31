@@ -8,6 +8,7 @@
 //!
 //! Create, destroy: not while a render call of the same voice is running.
 
+use crate::master::Calibration;
 use crate::scene::LAYERS;
 use crate::{Voice, VIEWS};
 use std::cell::{RefCell, UnsafeCell};
@@ -120,6 +121,41 @@ pub extern "C" fn v2_last_error() -> *const c_char {
 /// `json` must be a valid, NUL-terminated string.
 #[no_mangle]
 pub unsafe extern "C" fn v2_create(json: *const c_char, sample_rate: c_float) -> *mut V2Voice {
+    unsafe { create(json, sample_rate, None) }
+}
+
+/// As `v2_create`, but with the 28 numbers an earlier silent run gave (probe
+/// --calibration): ready at once, and without threads.
+///
+/// # Safety
+/// `json` must be a valid, NUL-terminated string, `row` 28 doubles.
+#[no_mangle]
+pub unsafe extern "C" fn v2_create_calibrated(json: *const c_char, sample_rate: c_float, row: *const f64) -> *mut V2Voice {
+    let cal = (!row.is_null()).then(|| unsafe { std::slice::from_raw_parts(row, 28) }).and_then(Calibration::from_row);
+    if cal.is_none() {
+        complain("calibration: 28 numbers wanted");
+        return std::ptr::null_mut();
+    }
+    unsafe { create(json, sample_rate, cal) }
+}
+
+/// Room for a caller who has no memory of his own to share (a web page).
+/// Eight-byte aligned; `v2_free` wants the same size.
+#[no_mangle]
+pub extern "C" fn v2_alloc(bytes: usize) -> *mut u8 {
+    Box::into_raw(vec![0u64; bytes.div_ceil(8).max(1)].into_boxed_slice()) as *mut u8
+}
+
+/// # Safety
+/// `p` must come from `v2_alloc(bytes)` and not be used afterwards.
+#[no_mangle]
+pub unsafe extern "C" fn v2_free(p: *mut u8, bytes: usize) {
+    if !p.is_null() {
+        drop(unsafe { Box::from_raw(std::ptr::slice_from_raw_parts_mut(p as *mut u64, bytes.div_ceil(8).max(1))) });
+    }
+}
+
+unsafe fn create(json: *const c_char, sample_rate: c_float, cal: Option<Calibration>) -> *mut V2Voice {
     guard(std::ptr::null_mut(), || {
         if json.is_null() {
             complain("no cfg");
@@ -136,7 +172,10 @@ pub unsafe extern "C" fn v2_create(json: *const c_char, sample_rate: c_float) ->
                 return std::ptr::null_mut();
             }
         };
-        let voice = Voice::new(&cfg, sample_rate as f64);
+        let voice = match cal {
+            Some(c) => Voice::calibrated(&cfg, c, sample_rate as f64),
+            None => Voice::new(&cfg, sample_rate as f64),
+        };
         let n_tips = v2_base::Rig::new(&cfg).tips.len();
         let zero = || AtomicU32::new(0);
         Box::into_raw(Box::new(V2Voice {

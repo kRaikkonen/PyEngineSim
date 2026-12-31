@@ -6,6 +6,8 @@
 //!       three places (Pa), every source on the bus (Pa at 1 m) and every force
 //!       on the body (N), and the flow and pressures along the exhaust.  --before: the pedal while settling (1, then --pedal 0
 //!       = a lift out of full load)
+//!   probe <car> --calibration
+//!       the 28 numbers of the silent run, for v2_create_calibrated
 //!   probe <car> --gains 900,3000,5000
 //!       the playback gain (dB, 1 Pa re full scale) at those speeds, per place
 
@@ -52,6 +54,12 @@ fn run() -> Result<(), String> {
     let sr = num("--sr", 48_000.0);
     let mut out = std::io::BufWriter::with_capacity(1 << 20, std::io::stdout().lock());
 
+    if a.iter().any(|x| x == "--calibration") {
+        // for the web page, which has no threads to do it with
+        let r: Vec<String> = Calibration::run(&c, &rig, sr).row().iter().map(|x| format!("{x:.4}")).collect();
+        writeln!(out, "[{}]", r.join(",")).map_err(|e| e.to_string())?;
+        return Ok(());
+    }
     if let Some(list) = text("--gains") {
         let t = std::time::Instant::now();
         let cal = Calibration::run(&c, &rig, sr);

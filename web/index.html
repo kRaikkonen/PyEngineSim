@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="description" content="134 台车的发动机声音，在浏览器里由物理模型实时算出来。 134 engines, synthesised live from physics in your browser.">
+<title>PyEngineSim</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%23c8102e'/%3E%3Cpath d='M8 7h16v9H8zM14 16h4v7h-4z' fill='%23fff'/%3E%3Ccircle cx='16' cy='25' r='4' fill='none' stroke='%23fff' stroke-width='2.5'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<canvas id="engine" aria-label="发动机透视图"></canvas>
+<header>
+  <button id="car" aria-haspopup="dialog"><b id="name">…</b><span id="spec"></span></button>
+  <div id="views" role="group"></div>
+  <button id="mix" aria-haspopup="dialog"></button>
+</header>
+<canvas id="revs" aria-hidden="true"></canvas>
+<section id="left">
+  <div id="gear" aria-live="off">N</div>
+  <div id="speed"><b>0</b> km/h</div>
+  <div class="row"><button id="down">−</button><button id="up">+</button></div>
+  <button id="auto"></button>
+</section>
+<section id="mid">
+  <p id="boost"></p>
+  <div class="row"><button id="key"></button><button id="demo"></button></div>
+  <p id="hint"></p>
+</section>
+<section id="pedals">
+  <div id="brake" class="pedal" role="slider" aria-valuemin="0" aria-valuemax="100" tabindex="0"><i></i><span></span></div>
+  <div id="gas" class="pedal" role="slider" aria-valuemin="0" aria-valuemax="100" tabindex="0"><i></i><span></span></div>
+</section>
+<dialog id="garage"><form method="dialog"><input id="find" type="search" autocomplete="off"><button></button></form><div id="list"></div></dialog>
+<dialog id="mixer"><form method="dialog"><h2></h2><button></button></form><div id="faders"></div><p id="mixnote"></p><button id="flat"></button><button id="lang"></button></dialog>
+<div id="loading"><b>PyEngineSim</b><i></i><span></span></div>
+<script type="module" src="app.js"></script>
+</body>
+</html>

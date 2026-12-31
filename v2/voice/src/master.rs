@@ -164,6 +164,21 @@ impl Calibration {
         Calibration { rpm, loud }
     }
 
+    /// As one row of 28 numbers, to be kept beside the cfg: the speeds, then
+    /// loudness and peak, point by point, view by view.
+    pub fn row(&self) -> Vec<f64> {
+        self.rpm.iter().copied().chain(self.loud.iter().flatten().flat_map(|l| [l.db, l.peak])).collect()
+    }
+    pub fn from_row(r: &[f64]) -> Option<Calibration> {
+        if r.len() != 28 || r.iter().any(|x| !x.is_finite()) {
+            return None;
+        }
+        Some(Calibration {
+            rpm: std::array::from_fn(|i| r[i]),
+            loud: std::array::from_fn(|i| std::array::from_fn(|v| Loud { db: r[4 + 6 * i + 2 * v], peak: r[5 + 6 * i + 2 * v] })),
+        })
+    }
+
     /// Playback gain (dB re 1 Pa = full scale) at the four points for a view.
     pub fn gains(&self, view: usize) -> [f64; 4] {
         let l: [Loud; 4] = std::array::from_fn(|i| self.loud[i][view]);

@@ -103,6 +103,10 @@ impl Voice {
         let cal = Calibration::run(cfg, &rig, sr);
         Voice::with(cfg, rig, Some(cal), sr)
     }
+    /// With the result of an earlier silent run (it hardly depends on the rate).
+    pub fn calibrated(cfg: &Cfg, cal: Calibration, sr: f64) -> Voice {
+        Voice::with(cfg, Rig::new(cfg), Some(cal), sr)
+    }
     /// Without the silent calibration run: playback at a fixed 1 Pa = -26 dBFS.
     pub fn uncalibrated(cfg: &Cfg, sr: f64) -> Voice {
         Voice::with(cfg, Rig::new(cfg), None, sr)

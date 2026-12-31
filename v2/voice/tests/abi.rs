@@ -74,3 +74,26 @@ fn bad_calls_are_answered_not_obeyed() {
         v2_destroy(std::ptr::null_mut());
     }
 }
+
+#[test]
+fn a_kept_calibration_gives_the_same_voice() {
+    use v2_voice::master::Calibration;
+    let c = v2_base::Cfg::from_fleet(&testkit::fleet(), "ek9").unwrap();
+    let row = Calibration::run(&c, &v2_base::Rig::new(&c), 48_000.0).row();
+    unsafe {
+        let play = |v: *mut V2Voice| {
+            assert!(!v.is_null(), "{:?}", CStr::from_ptr(v2_last_error()));
+            v2_set_drive(v, 5000.0, 1.0, 3, 30.0, 1.0, 1, 0, 88.0);
+            let mut out = vec![0.0f32; 2 * 9600];
+            v2_render(v, out.as_mut_ptr(), 9600);
+            v2_destroy(v);
+            out
+        };
+        let j = text("ek9");
+        assert!(play(v2_create(j.as_ptr(), 48_000.0)) == play(v2_create_calibrated(j.as_ptr(), 48_000.0, row.as_ptr())));
+        assert!(v2_create_calibrated(j.as_ptr(), 48_000.0, std::ptr::null()).is_null());
+        let p = v2_alloc(13);
+        assert_eq!(p as usize % 8, 0);
+        v2_free(p, 13);
+    }
+}
