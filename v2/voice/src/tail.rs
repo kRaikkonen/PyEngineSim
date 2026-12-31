@@ -69,7 +69,17 @@ static RETURNS: [[Row; 2]; 2] = [
 /// From here on the returns fall 6 dB per octave.  The boxes are smooth and
 /// sharp-edged, a real underside is neither, and partly lined (estimate, 1-3
 /// kHz; the solution itself ends at 2 kHz).
-pub const ROUGH_HZ: f64 = 1500.0;
+const ROUGH_HZ: f64 = 3000.0;
+/// ... of the boxes as they were solved
+#[cfg(test)]
+const HARD_HZ: f64 = 1500.0;
+
+/// What a real tail gives back of what the hard, smooth, square boxes do: bumper
+/// skins are curved plastic, the floor is lined with felt and full of steps.
+/// Estimate, 0.4-0.8, and in there the recordings chose: with all of it a recorded
+/// Aventador is 3-8 dB brighter above 1 kHz than ours, with half 0-4 (rms over six
+/// octaves 4.5 -> 3.0 dB; without a tail 4.9).
+const KEEPS: f64 = 0.5;
 
 pub struct Tail {
     /// the mouth to the side: less of a beam's top than straight behind it
@@ -91,7 +101,7 @@ impl Tail {
         let back = std::array::from_fn(|e| {
             std::array::from_fn(|k| {
                 let (way, g) = side[e][k];
-                ((straight[e].0 + way as f64 / C_AIR * sr).round() as u32, (straight[e].1 * g as f64) as f32)
+                ((straight[e].0 + way as f64 / C_AIR * sr).round() as u32, (straight[e].1 * g as f64 * KEEPS) as f32)
             })
         });
         Some(Tail { shape: Shape::fit(|f| mouth(f, radius, 0.0), sr), lp: 0.0, a: one_pole(ROUGH_HZ, sr), back })
@@ -110,6 +120,12 @@ impl Tail {
         let mask = ring.len() - 1;
         self.back[ear].iter().map(|b| b.1 * ring[at.wrapping_sub(b.0 as usize) & mask][ch]).sum()
     }
+    /// The boxes themselves, to be held against their solution.
+    #[cfg(test)]
+    pub fn harden(&mut self, sr: f64) {
+        self.a = one_pole(HARD_HZ, sr);
+        self.back.iter_mut().flatten().for_each(|b| b.1 /= KEEPS as f32);
+    }
     pub fn clear(&mut self) {
         self.shape.clear();
         self.lp = 0.0;
@@ -127,6 +143,7 @@ mod tests {
         let c = Cfg::from_fleet(&testkit::fleet(), car).unwrap();
         let r = Rig::new(&c);
         let mut s = Scene::new(&c, &r, View::Chase, sr);
+        s.tails().for_each(|t| t.harden(sr));
         let mut b = Bus::default();
         (0..(0.012 * sr) as usize)
             .map(|i| {

@@ -631,6 +631,11 @@ impl Scene {
         out
     }
 
+    #[cfg(test)]
+    pub fn tails(&mut self) -> impl Iterator<Item = &mut Tail> {
+        self.paths.iter_mut().filter_map(|p| p.tail.as_mut())
+    }
+
     pub fn clear(&mut self) {
         for p in &mut self.paths {
             p.shape.clear();
