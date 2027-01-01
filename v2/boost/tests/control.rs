@@ -202,7 +202,9 @@ fn characters_of_the_fleet() {
     assert_eq!(of("917").crackle, Crackle::Carburettor);
     assert_eq!(of("pete").crackle, Crackle::None);
     assert!(of("rs200").anti_lag);
-    assert!(of("lfax").flap && of("4").flap && !of("f355").flap && !of("7").flap);
+    assert!(of("lfax").flap && of("4").flap && !of("nsx").flap && !of("7").flap);
+    // what is known of a car goes before the rule by its age
+    assert!(of("f355").flap && !of("e92m3").flap && !of("e60m5").flap);
     assert!(!of("930").by_wire && of("rs3").by_wire);
 }
 

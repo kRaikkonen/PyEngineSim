@@ -97,57 +97,66 @@ fn starts_and_stops() {
 /// or in a cold pipe, it does not.
 #[test]
 fn unburnt_fuel_bangs() {
-    for key in ["aven", "2jzst", "lfax"] {
-        let cut = |spark: bool, fuel: f32, hot: bool| {
-            let mut b = Bench::car(key, SR);
-            let red = b.cfg.redline_rpm;
-            b.command(0.7 * red, 1.0);
-            b.settle(if hot { 6.0 } else { 0.05 });
-            b.command(0.55 * red, 0.15);
-            for (i, c) in b.bus.ecu.cyl.iter_mut().enumerate() {
-                // some cylinders bring the fuel, all bring air
-                c.spark = spark;
-                c.fuel = if i % 2 == 0 { fuel } else { 0.0 };
+    std::thread::scope(|s| {
+        for key in ["aven", "2jzst", "lfax"] {
+            s.spawn(move || bangs(key));
+        }
+    });
+}
+fn bangs(key: &str) {
+    let cut = |spark: bool, fuel: f32, hot: bool| {
+        let mut b = Bench::car(key, SR);
+        let red = b.cfg.redline_rpm;
+        b.command(0.7 * red, 1.0);
+        // Twelve seconds of full load: the skin is at 900 K.  (After six it is at 820,
+        // where a lucky first bang decides over two or thirty of them.)
+        b.settle(if hot { 12.0 } else { 0.05 });
+        b.command(0.55 * red, 0.15);
+        for (i, c) in b.bus.ecu.cyl.iter_mut().enumerate() {
+            // Some cylinders bring the fuel, all bring air.  (Into a cold pipe all
+            // bring both, twice as much to light: one in two would make the pulses
+            // alternate, which an even engine's pipe passes on: 1.6 dB, no fire.)
+            c.spark = spark;
+            c.fuel = if i % 2 == 0 || !hot { fuel } else { 0.0 };
+        }
+        b.settle(0.3);
+        // fuel that vanishes between two samples has lit
+        let (mut out, mut lit) = (Vec::new(), Vec::new());
+        let mut before = b.gas.exhaust.unburnt();
+        for i in 0..(4.0 * SR) as usize {
+            b.tick();
+            out.push(tips(&b));
+            let now = b.gas.exhaust.unburnt();
+            if before - now > 15.0 {
+                lit.push(i as f64 / SR * 1e3);
             }
-            b.settle(0.3);
-            // fuel that vanishes between two samples has lit
-            let (mut out, mut lit) = (Vec::new(), Vec::new());
-            let mut before = b.gas.exhaust.unburnt();
-            for i in 0..(4.0 * SR) as usize {
-                b.tick();
-                out.push(tips(&b));
-                let now = b.gas.exhaust.unburnt();
-                if before - now > 15.0 {
-                    lit.push(i as f64 / SR * 1e3);
-                }
-                before = now;
-            }
-            (windows(&out), lit)
-        };
-        let (bang, lit) = cut(false, 1.0, true);
-        let (clean, none) = cut(true, 0.0, true);
-        let (cold, few) = cut(false, 1.0, false);
-        // a cold system has other resonances: it is its own yardstick
-        let (still, _) = cut(true, 0.0, false);
-        let over = 20.0 * (quantile(&bang, 1.0) / quantile(&clean, 1.0)).log10();
-        let gaps: Vec<f64> = lit.windows(2).map(|w| w[1] - w[0]).collect();
-        let mean = gaps.iter().sum::<f64>() / gaps.len().max(1) as f64;
-        let spread = (gaps.iter().map(|g| (g - mean).powi(2)).sum::<f64>() / gaps.len().max(1) as f64).sqrt() / mean;
-        println!(
-            "{key:6} loudest 5 ms: bang over clean {over:.1} dB, in a cold pipe {:.1} dB; {} fires in 4 s ({} cold), gaps {:.0} ms +- {:.0} %",
-            20.0 * (quantile(&cold, 1.0) / quantile(&still, 1.0)).log10(),
-            lit.len(),
-            few.len(),
-            mean,
-            100.0 * spread
-        );
-        assert!(over > 3.0, "{key}: burning in the pipe is not heard ({over} dB)");
-        assert!(lit.len() >= 4 && spread > 0.4, "{key}: {} fires, gaps +- {spread}", lit.len());
-        // (what full load left unburnt may still light, for half a second)
-        assert!(none.iter().all(|ms| *ms < 200.0), "{key}: something burns without fuel");
-        assert!(10 * few.len() < lit.len(), "{key}: {} fires in a cold pipe", few.len());
-        assert!(quantile(&cold, 1.0) < 1.15 * quantile(&still, 1.0), "{key}: fuel lights in a cold pipe");
-    }
+            before = now;
+        }
+        (windows(&out), lit)
+    };
+    let (bang, lit) = cut(false, 1.0, true);
+    let (clean, none) = cut(true, 0.0, true);
+    let (cold, few) = cut(false, 1.0, false);
+    // a cold system has other resonances: it is its own yardstick
+    let (still, _) = cut(true, 0.0, false);
+    let over = 20.0 * (quantile(&bang, 1.0) / quantile(&clean, 1.0)).log10();
+    let gaps: Vec<f64> = lit.windows(2).map(|w| w[1] - w[0]).collect();
+    let mean = gaps.iter().sum::<f64>() / gaps.len().max(1) as f64;
+    let spread = (gaps.iter().map(|g| (g - mean).powi(2)).sum::<f64>() / gaps.len().max(1) as f64).sqrt() / mean;
+    println!(
+        "{key:6} loudest 5 ms: bang over clean {over:.1} dB, in a cold pipe {:.1} dB; {} fires in 4 s ({} cold), gaps {:.0} ms +- {:.0} %",
+        20.0 * (quantile(&cold, 1.0) / quantile(&still, 1.0)).log10(),
+        lit.len(),
+        few.len(),
+        mean,
+        100.0 * spread
+    );
+    assert!(over > 3.0, "{key}: burning in the pipe is not heard ({over} dB)");
+    assert!(lit.len() >= 20 && spread > 0.4, "{key}: {} fires, gaps +- {spread}", lit.len());
+    // (what full load left unburnt may still light, for half a second)
+    assert!(none.iter().all(|ms| *ms < 200.0), "{key}: something burns without fuel");
+    assert!(10 * few.len() < lit.len(), "{key}: {} fires in a cold pipe", few.len());
+    assert!(quantile(&cold, 1.0) < 1.15 * quantile(&still, 1.0), "{key}: fuel lights in a cold pipe");
 }
 
 /// Energy above 9 kHz (a click has it, a pulse in a duct does not), per 5 ms.

@@ -85,8 +85,9 @@ pub fn isolation(cfg: &Cfg, rig: &Rig) -> f64 {
 }
 
 /// Isolation (dB) of a partition of surface mass `m` with a trim leaf, and a
-/// share `holes` of its area open.
-fn partition(f: f64, m: f64, trim: bool, holes: f64) -> f64 {
+/// share `holes` of its area open.  `deaf`: pitch from which the cabin's lining
+/// soaks up what comes in by them (Hz).
+fn partition(f: f64, m: f64, trim: bool, holes: f64, deaf: f64) -> f64 {
     // below ~90 Hz a car's panels are held by their stiffness
     let g = f.max(90.0);
     let mut tl = 20.0 * (g * m).log10() - 47.0;
@@ -99,7 +100,7 @@ fn partition(f: f64, m: f64, trim: bool, holes: f64) -> f64 {
     // of what comes in as pitch rises: 6 dB/oct above ~700 Hz.  That is why
     // measured bay-to-ear isolation climbs all the way up instead of levelling
     // out at the leaks
-    let holes = holes / (1.0 + (f / 700.0).powi(2));
+    let holes = holes / (1.0 + (f / deaf).powi(2));
     // S/A: about a square metre of partition into 4 m^2 of absorption
     let through = (10f64.powf(-tl.max(0.0) / 10.0) + holes).min(1.0);
     -10.0 * (through / 4.0).log10()
@@ -107,7 +108,7 @@ fn partition(f: f64, m: f64, trim: bool, holes: f64) -> f64 {
 
 /// The holes that bring a partition's A-weighted isolation to `want`, for the
 /// spectrum an engine has (falling 4 dB per octave above 250 Hz).
-fn holes_for(want: f64, m: f64) -> f64 {
+fn holes_for(want: f64, m: f64, deaf: f64) -> f64 {
     let nr = |holes: f64| {
         let (mut out, mut inside) = (0.0, 0.0);
         let mut f: f64 = 63.0;
@@ -120,7 +121,7 @@ fn holes_for(want: f64, m: f64) -> f64 {
                 + 2.0;
             let p = 10f64.powf((a - 4.0 * (f / 250.0).log2().max(0.0)) / 10.0);
             out += p;
-            inside += p * 10f64.powf(-partition(f, m, true, holes) / 10.0);
+            inside += p * 10f64.powf(-partition(f, m, true, holes, deaf) / 10.0);
             f *= 1.26;
         }
         10.0 * (out / inside).log10()
@@ -142,10 +143,16 @@ impl Cabin {
         let ear = rig.driver_ear;
         let ears: [P3; 2] = [-0.0875, 0.0875].map(|h| [ear[0] + h, ear[1], ear[2]]);
         let front = cfg.engine_layout == "front";
+        let beside = cfg.gearbox_place == "ahead";
         // where each source's sound comes through, and what it meets there:
         // (point, kg/m^2, trimmed)
         let firewall = if front { [0.0, ear[1] + 1.05, ear[2] - 0.45] } else { [0.0, ear[1] - 0.45, ear[2] - 0.2] };
-        let holes = holes_for(isolation(cfg, rig), 11.0);
+        // 700 Hz with a dash and its carpets in between.  With the engine behind the
+        // seats it is a bare panel and a pane of glass at the back of one's
+        // head, two seats and little else to drink the top (recorded from inside a
+        // Murcielago, 4 kHz is 5 dB under 1 kHz and not 13)
+        let deaf = if front { 700.0 } else { 1600.0 };
+        let holes = holes_for(isolation(cfg, rig), 11.0, deaf);
         let door = |feed: Feed, s: P3| -> (P3, f64, bool) {
             match feed {
                 // a mouth that was led to the side: the window above it
@@ -159,6 +166,9 @@ impl Cabin {
                 }
                 Feed::Intake | Feed::AtIntake if front => ([0.4 * s[0], ear[1] + 0.95, ear[2] - 0.1], 12.0, false),
                 Feed::Intake | Feed::AtIntake if cfg.engine_layout == "mid" => ([0.68, ear[1] - 0.1, ear[2]], 10.0, false),
+                // in the tunnel at the driver's hip: a thin lid over it, a shift gate
+                // in that
+                Feed::Gearbox if beside => ([ear[0] + 0.24, ear[1], s[2] + 0.2], 5.0, false),
                 Feed::PipeShell | Feed::Gearbox => ([0.0, (s[1]).clamp(ear[1] - 0.8, ear[1] + 0.8), ear[2] - 0.85], 11.0, true),
                 _ => (firewall, 11.0, true),
             }
@@ -177,7 +187,7 @@ impl Cabin {
         let wall = Space::new(cfg, rig).map(|s| {
             let held: Vec<f64> = list.iter().filter(|(f, _)| s.holds(*f)).map(|(_, p)| dist(*p, firewall).max(0.5)).collect();
             let level = 1.58 * (held.iter().map(|r| r.powi(-2)).sum::<f64>() / held.len() as f64).sqrt();
-            let through = Shape::fit(|f| 10f64.powf(-partition(f, 11.0, true, holes) / 20.0), sr);
+            let through = Shape::fit(|f| 10f64.powf(-partition(f, 11.0, true, holes, deaf) / 20.0), sr);
             let tap = [0, 1].map(|i: usize| {
                 [-0.35, 0.35].map(|x| {
                     let d = [firewall[0] + x, firewall[1], firewall[2]];
@@ -195,13 +205,14 @@ impl Cabin {
             .filter(|(f, _)| !wall.as_ref().is_some_and(|(_, s)| s.holds(*f)))
             .map(|(feed, s)| {
                 let (d, m, trim) = door(feed, s);
-                let r = dist(s, d).max(0.5);
+                let hip = feed == Feed::Gearbox && beside;
+                let r = dist(s, d).max(if hip { 0.3 } else { 0.5 });
                 // the bay is a box: its walls send the sound round once more
                 // (+4 dB, range 2-8)
                 let bay = matches!(feed, Feed::Block | Feed::HeaderShell | Feed::IntakeShell | Feed::Casing);
-                let build = if bay && rig.body != Body::Aircraft { 1.58 } else { 1.0 };
+                let build = if hip || bay && rig.body != Body::Aircraft { 1.58 } else { 1.0 };
                 let mag = |f: f64| {
-                    let mut g = build / r * 10f64.powf(-partition(f, m, trim, holes) / 20.0);
+                    let mut g = build / r * 10f64.powf(-partition(f, m, trim, holes, deaf) / 20.0);
                     if matches!(feed, Feed::Intake | Feed::AtIntake) {
                         g *= crate::scene::nose(f, cfg, rig);
                     }
@@ -249,7 +260,7 @@ impl Cabin {
             echo_lp: [0.0; LAYERS],
             echo_a: one_pole(3500.0, sr),
             echo_tap: [[back(0.45, 0.35), back(1.55, 0.27)], [back(0.80, 0.25), back(1.70, 0.27)]],
-            place: [[Shape::fit(|f| 10f64.powf(-partition(f, 10.0, false, holes) / 20.0) * GLASS.sqrt(), sr); 2]; LAYERS],
+            place: [[Shape::fit(|f| 10f64.powf(-partition(f, 10.0, false, holes, deaf) / 20.0) * GLASS.sqrt(), sr); 2]; LAYERS],
             at: 0,
         }
     }
@@ -338,21 +349,21 @@ mod tests {
     #[test]
     fn a_partition_is_the_mass_law_and_its_holes() {
         // one leaf, no holes: 6 dB per octave, 20 lg(f m) - 47 + 6 (S/A)
-        let nr = partition(1000.0, 10.0, false, 0.0);
+        let nr = partition(1000.0, 10.0, false, 0.0, 700.0);
         assert!((nr - (80.0 - 47.0 + 6.02)).abs() < 0.1, "{nr}");
-        assert!((partition(2000.0, 10.0, false, 0.0) - nr - 6.02).abs() < 0.05);
+        assert!((partition(2000.0, 10.0, false, 0.0, 700.0) - nr - 6.02).abs() < 0.05);
         // 1 % open: 20 + 6 dB below the lining's reach
-        assert!((partition(400.0, 40.0, true, 0.01) - 26.0).abs() < 1.5);
-        assert!(partition(4000.0, 10.0, true, 0.01) > 34.0);
+        assert!((partition(400.0, 40.0, true, 0.01, 700.0) - 26.0).abs() < 1.5);
+        assert!(partition(4000.0, 10.0, true, 0.01, 700.0) > 34.0);
     }
 
     #[test]
     fn isolation_comes_out_as_asked() {
         for want in [16.0, 24.0, 31.0] {
-            let h = holes_for(want, 11.0);
+            let h = holes_for(want, 11.0, 700.0);
             assert!(h > 1e-7 && h < 1.0, "{want}: {h}");
         }
-        assert!(holes_for(18.0, 11.0) > holes_for(28.0, 11.0));
+        assert!(holes_for(18.0, 11.0, 700.0) > holes_for(28.0, 11.0, 700.0));
     }
 
     #[test]

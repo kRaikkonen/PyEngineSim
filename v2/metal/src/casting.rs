@@ -123,6 +123,22 @@ pub fn head_side(vee: bool, second: bool) -> usize {
     }
 }
 
+/// Two stiff bodies, `a` and `b` long, `ma` and `mb` heavy, joined by a spring that
+/// gives in bending, free at both ends: the shape they swing in, by distance from
+/// a's free end.  Neither momentum nor spin in it; mean square a quarter, like
+/// `free_beam`; positive at that end.
+fn hinged(a: f64, b: f64, ma: f64, mb: f64) -> impl Fn(f64) -> f64 {
+    // at the joint 1, leaning by p (into a) and q (into b)
+    let (p1, q1, r1) = (0.5 * ma * a, 0.5 * mb * b, -(ma + mb));
+    let (p2, q2, r2) = (ma * a * a / 3.0, -mb * b * b / 3.0, -(0.5 * ma * a - 0.5 * mb * b));
+    let d = p1 * q2 - p2 * q1;
+    let (p, q) = ((r1 * q2 - r2 * q1) / d, (p1 * r2 - p2 * r1) / d);
+    let square = |lean: f64, l: f64| 1.0 + lean * l + lean * lean * l * l / 3.0;
+    let size = ((ma * square(p, a) + mb * square(q, b)) / (ma + mb)).sqrt();
+    let k = 0.5 / size * (1.0 + p * a).signum();
+    move |x: f64| k * if x < a { 1.0 + p * (a - x) } else { 1.0 + q * (x - a) }
+}
+
 /// The bank, and those of its modes that move the whole casting.
 pub fn build(rig: &Rig, size: &Size, seats: &[Seat], sr: f64, rng: &mut Rng) -> (Bank, Vec<Host>) {
     let ports = Inputs { n: seats.len() };
@@ -193,9 +209,24 @@ pub fn build(rig: &Rig, size: &Size, seats: &[Seat], sr: f64, rng: &mut Rng) -> 
     // Whatever the length, a powertrain is laid out so that this mode stays
     // clear of the crank's own turning speed at the redline.
     let f1 = (0.0477 * c / (whole * whole) * if size.stressed { 1.5 } else { 1.0 }).max(1.35 * size.omega_max / (2.0 * PI));
+    // A block is as deep as it is long: shear, not slenderness, sets its pitch,
+    // so f goes with c/L.  1300 Hz for an aluminium four (range 1000-1800).
+    let fb = 0.113 * c / len;
+    // The first of them has its give in that soft section: engine and gearbox
+    // swing against each other round it, each all but straight.  That matters for a
+    // crank whose throws balance each other, a six's or a twelve's: they bend the
+    // block between them, and on a straight line their sum does no work.  (Drawn as
+    // a beam that bends evenly, a V12 shook its mounts at crank speed 15 dB above
+    // what is heard in two recordings from its cabin.)  How far the engine itself
+    // bends with it goes by how much lower than its own this mode lies.
+    let hinge = hinged(len, size.gearbox_length, me, size.gearbox_mass);
+    let bent = (f1 / fb).powi(2).min(1.0);
     for (n, ratio) in [(1, 1.0), (2, 2.3), (3, 3.9)] {
         for (dir, plane) in planes.iter().zip([1.0, 1.17]) {
-            let phi = |x: f64| free_beam(n, along_all(x));
+            let phi = |x: f64| {
+                let beam = free_beam(n, along_all(x));
+                if n == 1 { hinge(0.5 * len - x) * (1.0 - bent) + beam * bent } else { beam }
+            };
             let mut out = rides(*dir, &phi);
             // the halves of a bending body move against each other: what is
             // left radiates like a dipole of its longest piece
@@ -228,9 +259,6 @@ pub fn build(rig: &Rig, size: &Size, seats: &[Seat], sr: f64, rng: &mut Rng) -> 
     }
 
     // --- the block itself: bending, torsion ----------------------------------
-    // A block is as deep as it is long: shear, not slenderness, sets its pitch,
-    // so f goes with c/L.  1300 Hz for an aluminium four (range 1000-1800).
-    let fb = 0.113 * c / len;
     // The whole casting works its bolted joints; a wall panel does not.
     // 0.03-0.06 measured on assembled engines (bare castings 0.002): the
     // joints, oil and gaskets decide, iron adds a little of its own.
@@ -525,4 +553,31 @@ pub fn build(rig: &Rig, size: &Size, seats: &[Seat], sr: f64, rng: &mut Rng) -> 
     }
 
     (b.build(), hosts)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn two_bodies_on_a_joint_swing_about_nothing() {
+        for (a, b, ma, mb) in [(0.66, 0.60, 255.0, 98.0), (0.45, 0.38, 130.0, 50.0), (0.5, 0.5, 100.0, 100.0)] {
+            let w = hinged(a, b, ma, mb);
+            let n = 20_000;
+            let (mut mass, mut lin, mut ang, mut sq) = (0.0, 0.0, 0.0, 0.0);
+            for i in 0..n {
+                let x = (i as f64 + 0.5) / n as f64 * (a + b);
+                let m = if x < a { ma / a } else { mb / b };
+                mass += m;
+                lin += m * w(x);
+                ang += m * w(x) * (x - a);
+                sq += m * w(x) * w(x);
+            }
+            assert!((lin / mass).abs() < 1e-3 && (ang / mass).abs() < 1e-3, "{lin} {ang}");
+            assert!((sq / mass - 0.25).abs() < 1e-3, "{}", sq / mass);
+            // the free ends one way, the joint the other, and straight in between
+            assert!(w(0.0) > 0.0 && w(a + b) > 0.0 && w(a) < 0.0);
+            assert!((w(0.0) + w(a) - 2.0 * w(0.5 * a)).abs() < 1e-9);
+        }
+    }
 }

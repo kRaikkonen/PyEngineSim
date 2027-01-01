@@ -3598,8 +3598,52 @@ _HEADERS = {
     # cast iron, "4-2" merge into a front pipe [S] the EK9 fact book above
     "ek9": dict(header_layout="4-2-1"),
     "audiv8": dict(header_layout="4-2-1"),                 # [S] avtotachki.com, engine BNS
-    # equal-length runners [S] mag.lexus.co.uk/a-closer-look-inside-the-lfas-v10
-    "5": dict(header_equal=1.0), "lfax": dict(header_equal=1.0),
+    # equal-length runners [S] mag.lexus.co.uk/a-closer-look-inside-the-lfas-v10;
+    # equal to within +-40 mm [S] motor-fan.jp/article/15180.  That is the limit: an
+    # LFA recorded for Gran Turismo 7 has order 7, which uneven pipes make, 19 dB under
+    # order 5, and +-12 mm give that [D].
+    "5": dict(header_equal=1.0, header_spread_mm=12.0),
+    "lfax": dict(header_equal=1.0, header_spread_mm=12.0),
+    # Four manifolds to an engine: left front, left rear, right front, right rear
+    # [S] parts catalogues of the LP640 and the LP700-4, eurospares.co.uk
+    "6": dict(header_layout="4-2-1"),
+    "aven": dict(header_layout="4-2-1"),
+    # So have the Countach QV, the Diablo and the Enzo [S] eurospares.co.uk (exhaust
+    # diagrams of the 5000 QV, Diablo VT and 6.0, Enzo).  Tubes, and alike: no
+    # figure found, a tenth of the way left is [D].  By the redline alone (7100 to
+    # 7500) they came out like a family car's, 10 cm between neighbours, and half
+    # orders stood as high as the note.
+    "countach": dict(header_layout="4-2-1", header_equal=0.9),
+    "diablo": dict(header_layout="4-2-1", header_equal=0.9),
+    # Colombo V12s of 1960: three pipes to a collector, two a side [D]
+    "250cal": dict(header_layout="4-2-1", header_equal=0.9),
+    # The four below were drawn when one could reckon a pipe's length before bending
+    # it, for makers that sold the sound: alike but for the tolerance [D].
+    "enzo": dict(header_layout="4-2-1", header_equal=1.0),
+    # four catalysts, each with its own probe [S] en.wikipedia.org/wiki/McLaren_F1:
+    # two collectors a side [D]
+    "mf1": dict(header_layout="4-2-1", header_equal=1.0),
+    # "hydroformed steel/inconel" [S] pagani.com/zonda-f
+    "zonda": dict(header_equal=1.0),
+    # an engine begun for Le Mans [S] stuttcars.com
+    "cgt": dict(header_layout="4-1", header_equal=1.0),
+    # "equal-length 6-into-1 exhaust system ... hydroformed using Inconel" [S]
+    # ferrari.com/en-EN/auto/laferrari
+    "lafe": dict(header_layout="4-1", header_equal=1.0),
+    # "fan-type manifolds (5 in 1) provide each cylinder with exactly the same
+    # length" [S] workshop-manuals.com, S85B50 engine, E60 M5
+    "e60m5": dict(header_layout="4-1", header_equal=1.0),
+    # near to equal: within an inch or so [S, one builder, rennlist.com/forums/
+    # 993-forum/473924]; "not an equal length system" says an owner
+    "1": dict(header_equal=0.8),
+    # crs27, 930: "original equipment variances of 95.3 mm" between the six pipes [S]
+    # SSI product catalog, images.carid.com: 10 cm is what the rule gives them.
+    # Formula 1: pipes of one length are what that wail is made of [S, weak]
+    # thedrive.com/news/31114.  But not to the millimetre: a recorded F2004 has orders
+    # 1.5 and 4.5 at -8 and -6 re order 2.5 (v2/REFERENCE.md, 2).  The rule leaves 4 cm
+    # on 40 along a row of five, this 2.5 [D]; a row of four is right by the rule.
+    "7": dict(header_equal=0.94),
+    "r25": dict(header_equal=0.94),
     "rs5": dict(header_layout="integrated"),               # [S] motor-car.net, EA839
 }
 # --- V2 only: what is behind the headers --------------------------------------
@@ -3617,12 +3661,19 @@ _SILENCERS = {
     # m3post.com/goodiesforyou/M3-Aftersales-Training--Information.pdf (read as a
     # search engine's excerpt; the file itself did not load).  It says 35 l, a
     # BMW paper on an M3's silencer 40 for the rear one alone: not entered.
-    "e92m3": dict(silencer_layout="packed+packed"),
-    # Known, but the model has no such box, and its two-chamber one in their place
-    # makes single orders at 1-2 kHz stand out (11-16 dB): left to the rule.
-    #   nsx: one box, five chambers, a crossover pipe, no packing [S, an owner who
-    #   cut his open] nsxprime.com/threads/nsx-muffler-cutaway-and-modify-pics-
-    #   inside.68558
+    # Both packed, as the paper says, the model's exhaust gets 4 dB louder from 2900
+    # to 8300 rpm, where a silenced car's gains 20 (45 dB a decade of speed, [S] EPA,
+    # v2/REFERENCE.md 4a), and its engine drowned it.  The rear one chambered: 82 to
+    # 92 dB(A) at 6 m [D].
+    "e92m3": dict(silencer_layout="packed+chambered"),
+    # Same reason; nothing found about what is inside [D].
+    "e60m5": dict(silencer_layout="none+chambered"),
+    # nsx: one box, five chambers, a crossover pipe, no packing [S, an owner who
+    # cut his open] nsxprime.com/threads/nsx-muffler-cutaway-and-modify-pics-
+    # inside.68558: what the rule gives it.
+    # viper: out at the sills, one box a side and no room for a second [D].
+    "viper": dict(silencer_layout="none+chambered"),
+    # Known, but the model has no such box: left to the rule.
     #   5, lfax: a small silencer in each pipe, then the main one: shut below 3000
     #   rpm, through "multiple chambers"; above, past them into "a single resonance
     #   chamber" [S] Lexus press kit 2009, p. 19
@@ -3664,13 +3715,53 @@ _AS_BUILT = {
     # lfax, 5: a main silencer behind the two small ones [S] Lexus press kit 2009.
     # diablo, countach, enzo, lafe, mf1, zonda, hura: one transverse box or a
     # bundle of pipes in the middle [D] from pictures; not settled.
-    "6": dict(bank_joint="box"),
-    "aven": dict(bank_joint="box"),
+    # Gearbox in front of the engine, between the seats: every one from the Countach
+    # to the Aventador [S] autozine.org/countach/countach_5.htm.
+    # 6, held against recordings of an LP640 in Gran Turismo 7 and of the SV in
+    # The Crew Motorfest [D]: lines at 19.5, 22, 28.5 and 37.5 times crank speed in
+    # every gear (the whine); order 3 some 9 dB under order 6, which two banks have
+    # that meet after ways 6 cm apart; order 4.5 some 10 dB under it: 13 cm between
+    # the ways of a bank's two manifolds.
+    # aven, asked for with the older voice's in the ear: that one's saw is its banks
+    # out of step, 9 degrees of crank, which fills in orders 3, 9 and 15 between 6, 12
+    # and 18.  A recorded one (v2/REFERENCE.md) has them nearly alike (order 3 at -26 re
+    # order 6, 4.5 at -18: 0 and 5 cm).  8 cm, 5 degrees at 6500 rpm, stands between
+    # the two: a choice, not a measurement [D].
+    "6": dict(bank_joint="box", bank_offset_m=0.06, manifold_offset_m=0.13,
+              gearbox_place="ahead",
+              whine_lines="19.5 22:-5 28.5:-13 37.5:-17", heard_like="murcielago"),
+    "aven": dict(bank_joint="box", bank_offset_m=0.08, manifold_offset_m=0.08,
+                 gearbox_place="ahead", heard_like="aventador"),
     "4": dict(bank_joint="box"),
-    "lfax": dict(bank_joint="box"),
-    "5": dict(bank_joint="box"),
-    "diablo": dict(bank_joint="box"),
-    "countach": dict(bank_joint="box"),
+    # The first wheel of the cam drive is weighted on one side against the crank's
+    # first-order couple; each bank has pipes of its own as far as the main
+    # silencer, shut below 3000 rpm; the surge tank is led to two openings in the
+    # dash, the lower for the low middle, the upper for the high middle [S]
+    # motor-fan.jp/article/15180.  300-600 Hz is the press kit's figure; that the
+    # upper one goes on to 2.5 kHz is read off an LFA recorded from inside (Gran
+    # Turismo 7: order 15 at -9 dB re the whole) [D].
+    "lfax": dict(bank_joint="box", real_balance=True,
+                 real_sound_channel_hi_hz=2500.0, heard_like="lfa"),
+    "5": dict(bank_joint="box", real_balance=True,
+              real_sound_channel_lo_hz=300.0, real_sound_channel_hi_hz=2500.0,
+              real_muffler_valve_rpm=3000.0, real_intake_port2_rpm=3000.0,
+              heard_like="lfa"),
+    "diablo": dict(bank_joint="box", gearbox_place="ahead"),
+    # From before catalysts, or sold here without (the Countach with carburettors is
+    # the European one) [D].
+    "countach": dict(bank_joint="box", gearbox_place="ahead", real_no_cat=True),
+    "250cal": dict(real_no_cat=True),
+    "crs27": dict(real_no_cat=True),
+    "930": dict(real_no_cat=True),
+    # Opens from 2800 rpm (third gear: 4000) at 80 % of the pedal [S, weak] owners on
+    # ferrarichat.com/forum/threads/what-rpm-does-exhaust-valve-open.412024.
+    "f355": dict(real_flap=True),
+    # No flap; the trade sells them valved boxes instead [S, weak] turnermotorsport.com.
+    "e92m3": dict(real_no_flap=True),
+    "e60m5": dict(real_no_flap=True),
+    # No flap, one large silencer behind the rear bumper [S, weak, an owner]
+    # teamspeed.com/forums/gt/76847-carrera-gt-exhaust.html.
+    "cgt": dict(bank_joint="box"),
     "enzo": dict(bank_joint="box"),
     "lafe": dict(bank_joint="box"),
     "mf1": dict(bank_joint="box"),

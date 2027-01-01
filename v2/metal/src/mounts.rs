@@ -21,6 +21,11 @@ use std::f64::consts::PI;
 use v2_base::dsp::{Biquad, Pole};
 use v2_base::{Body, Cfg};
 
+/// What a mount is bolted to gives, too: 5-10 kN/mm at a car body's brackets, which
+/// is why a mount is meant to be ten times softer.  Rubber at its stop is not, and a
+/// third of what its 3.5 kN/mm would pass on is lost there.
+const BRACKET: f64 = 8e6;
+
 /// One motion: m x'' + c x' + k (1 + stiffening) x = F
 #[derive(Clone, Copy, Debug)]
 struct Dof {
@@ -28,10 +33,26 @@ struct Dof {
     v: f64,
     m: f64,
     k: f64,
-    k_fast: f64,
+    /// how much stiffer a quick push finds the rubber
+    stiffer: f64,
     c: f64,
     creep: f64,
     a_creep: f64,
+}
+
+/// Rubber and its bracket, one behind the other.
+#[derive(Clone, Copy, Debug)]
+struct Series {
+    /// stiffness of both at rest re the bracket's: 0 = bolted to something solid
+    give: f64,
+}
+
+impl Series {
+    /// Stiffness of both, re at rest, when the rubber is `h` times as stiff as it was.
+    #[inline]
+    fn stiff(self, h: f64) -> f64 {
+        h / (1.0 - self.give + h * self.give)
+    }
 }
 
 impl Dof {
@@ -41,18 +62,19 @@ impl Dof {
             v: 0.0,
             m,
             k,
-            k_fast: k * stiffer,
+            stiffer,
             c: 2.0 * damping * (k * m).sqrt(),
             creep: 0.0,
             a_creep: 1.0 - (-2.0 * PI * corner / sr).exp(),
         }
     }
-    /// `hard`: how much stiffer than at rest the load has made it; returns the
-    /// force in the spring
+    /// `hard`: how much stiffer than at rest the load has made the rubber; returns
+    /// the force in the spring
     #[inline]
-    fn step(&mut self, f: f64, hard: f64, dt: f64) -> f64 {
+    fn step(&mut self, f: f64, hard: f64, on: Series, dt: f64) -> f64 {
         self.creep += self.a_creep * (self.x - self.creep);
-        let s = hard * (self.k * self.x + self.k_fast * (self.x - self.creep)) + self.c * self.v;
+        let (slow, quick) = (on.stiff(hard), on.stiff(hard * (1.0 + self.stiffer)));
+        let s = self.k * (slow * self.x + (quick - slow) * (self.x - self.creep)) + self.c * self.v;
         self.v += (f - s) / self.m * dt;
         self.x += self.v * dt;
         s
@@ -86,6 +108,9 @@ pub struct Mounts {
     hard: Pole,
     k_local: f64,
     k_strut: f64,
+    /// how much stiffer a quick push finds them
+    quick: f64,
+    on: Series,
     flex: [f64; 3],
     leak: f64,
     bracket: [Biquad; 3],
@@ -142,7 +167,7 @@ impl Mounts {
         let transverse = size.transverse;
         // bracket and mount core: a few kg on the bracket's bending
         let f_br = if size.race { 620.0 } else { 430.0 } * (230.0 / m).powf(0.2);
-        let k_mount = k(bounce, m) / 3.0 * (1.0 + stiffer);
+        let k_mount = k(bounce, m) / 3.0;
         let (arm, share) = if transverse { (0.42, 0.6) } else { (0.35, 0.12) };
         // The final drive reacts on the same mounts wherever the gearbox and it
         // are one casting: every transverse and every mid or rear engine.
@@ -177,6 +202,9 @@ impl Mounts {
             drop: 0.25 * size.height,
             k_local: k_mount,
             k_strut: 0.6 * k_mount,
+            quick: 1.0 + stiffer,
+            // (no car body under it, or no rubber to speak of: nothing to add)
+            on: Series { give: if body == Body::Car && !size.race { k_mount / BRACKET } else { 0.0 } },
             flex: [0.0; 3],
             leak: (-2.0 * PI * 15.0 / sr).exp(),
             bracket: [1.0, 1.13, 0.84].map(|r| Biquad::bandpass(f_br * r, 7.0, sr)),
@@ -198,12 +226,13 @@ impl Mounts {
         // up-down and across work the same rubber, half of it in the loaded
         // direction
         let half = 0.5 + 0.5 * hard;
-        let sz = self.z.step(fz, half, dt);
-        let sx = self.x.step(fx, half, dt);
+        let on = self.on;
+        let sz = self.z.step(fz, half, on, dt);
+        let sx = self.x.step(fx, half, on, dt);
         // torque reaction, and side force acting at crank height
-        let sr = self.roll.step(-torque + fx * self.drop, hard, dt);
-        let sp = self.pitch.step(pitch, half, dt);
-        let sy = self.yaw.step(yaw, half, dt);
+        let sr = self.roll.step(-torque + fx * self.drop, hard, on, dt);
+        let sp = self.pitch.step(pitch, half, on, dt);
+        let sy = self.yaw.step(yaw, half, on, dt);
         // three supports carry the weight and bounce: 40/40/20
         let side = sr * (1.0 - self.share) / (2.0 * self.half);
         let nod = 0.5 * sp / self.tail;
@@ -212,9 +241,10 @@ impl Mounts {
             0.40 * sz - side + 0.5 * nod,
             0.6 * sx + sr * self.share / self.arm + sy / self.tail,
         ];
+        let quick = on.stiff(half * self.quick);
         for i in 0..3 {
             self.flex[i] = self.flex[i] * self.leak + boss[i] as f64 * dt;
-            f[i] += self.flex[i] * half * if i < 2 { self.k_local } else { self.k_strut };
+            f[i] += self.flex[i] * quick * if i < 2 { self.k_local } else { self.k_strut };
         }
         let mut out = [0.0f32; 3];
         for i in 0..3 {

@@ -115,8 +115,9 @@ pub fn sensitivity(cfg: &Cfg, rig: &Rig) -> f64 {
             let base = 49.0;
             let trim = if stripped { 6.0 } else { -((cfg.vehicle_mass - 1500.0) / 250.0).clamp(-1.0, 3.0) };
             // an engine right behind the seats, on a subframe: short, stiff
-            // load paths and harder mounting points (estimate, 3-7)
-            let near = if cfg.engine_layout != "front" { 5.0 } else { 0.0 };
+            // load paths and harder mounting points (estimate, 3-7; recorded from
+            // inside a Murcielago, orders 1 to 2 are where 3 puts them)
+            let near = if cfg.engine_layout != "front" { 3.0 } else { 0.0 };
             base + trim + near
         }
     }

@@ -134,6 +134,33 @@ fn straight_cut_gears_sing_and_helical_ones_do_not() {
 }
 
 #[test]
+fn a_car_known_for_its_whine_has_it_in_every_gear() {
+    // a Murcielago: order 19.5 out of the noise at 6000 rpm and loud at the top
+    let line = |sings: bool, gear: i32, rpm: f64| {
+        let mut c = car("6");
+        assert!(c.whine().iter().any(|(o, _)| *o == 19.5));
+        if !sings {
+            c.whine_lines.clear();
+        }
+        let mut b = Bench::new(c, SR);
+        b.drive(gear, rpm);
+        let x = listen(&mut b, rpm, 1.0, 1 << 15, |m| m.gearbox);
+        let at = |o: f64| db(order(&x, SR, rpm, o).powi(2));
+        (at(19.5), at(19.25).max(at(19.75)))
+    };
+    for gear in [2, 4] {
+        let ((top, beside), (low, _), (none, _)) = (line(true, gear, 7300.0), line(true, gear, 3500.0), line(false, gear, 7300.0));
+        println!("gear {gear}: 19.5 at 7300 rpm {top:.0} dB, beside it {beside:.0}; at 3500 {low:.0}; of a car without {none:.0}");
+        assert!(top > beside + 10.0 && top > none + 10.0 && top > low + 10.0);
+    }
+    // nobody else has one he does not know of
+    let fleet = testkit::fleet();
+    for key in fleet.keys().into_iter().filter(|k| *k != "6") {
+        assert!(car(key).whine().is_empty(), "{key}");
+    }
+}
+
+#[test]
 fn a_shift_is_an_event() {
     // the same drive with and without the gear going in: the difference is it
     let run = |shift: bool| {

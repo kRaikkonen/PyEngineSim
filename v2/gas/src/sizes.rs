@@ -51,8 +51,8 @@ pub struct Sizes {
     pub header: Header,
     /// ports that merge first, per collector (one group unless stepped)
     pub groups: Vec<Vec<Vec<usize>>>,
-    /// secondaries' length for a stepped header
-    pub secondary: f64,
+    /// secondaries' lengths for a stepped header, per collector and group
+    pub secondary: Vec<Vec<f64>>,
     /// main pipe of ONE collector, and of the joined system (areas)
     pub branch_area: f64,
     pub main_area: f64,
@@ -89,6 +89,12 @@ pub struct Sizes {
 /// Exhaust gas speed a system is laid out for at rated power (m/s).  Text
 /// books and stock systems: 90-130; the middle.
 const MAIN_SPEED: f64 = 110.0;
+/// How much of the way between a row's two manifolds (0.3 m for a V12's three bores)
+/// is left as a difference between their pipes, where nobody has listened.  A
+/// Murcielago held against recordings has 0.13 m, 0.4 of it, a recorded Aventador
+/// 0.15 of it (see `manifold_offset_m` in the presets); the smoother end, because
+/// pipes are bent to be alike.
+const APART: f64 = 0.1;
 
 impl Sizes {
     /// Section of a main pipe for this flow at rated power (m^2).
@@ -120,17 +126,28 @@ impl Sizes {
         let r1 = c.exhaust_radius_m.clamp(0.20 * bore, if turbo { 0.20 } else { 0.27 } * bore);
         let primary_area = pi * r1 * r1;
         let race = c.straight_cut || c.cam_profile == "race" || c.redline_rpm >= 8500.0;
-        let equality = if c.header_equal >= 0.0 {
-            c.header_equal.min(1.0)
+        let given = if c.header_equal >= 0.0 {
+            Some(c.header_equal.min(1.0))
         } else if c.header_equality >= 0.0 {
-            c.header_equality.min(1.0)
-        } else if race {
+            Some(c.header_equality.min(1.0))
+        } else {
+            None
+        };
+        // Pipes are made alike to within a part of the wave they are tuned to, and
+        // the faster an engine is to turn the shorter that is: from a manifold that
+        // takes what room there is, at 6500, to a race header at 8500.  (A step at
+        // 8500 left a Murcielago, 8100, with 13 cm between its cylinders: order 5.5
+        // ten decibels above what is recorded from it, a growl beside every note.)
+        let equality = given.unwrap_or(if race {
             0.9
         } else if c.header() == "log" {
             0.0
-        } else {
+        } else if turbo {
             0.35
-        };
+        } else {
+            0.35 + 0.55 * ((c.redline_rpm - 6500.0) / 2000.0).clamp(0.0, 1.0)
+        });
+        let paired = given.unwrap_or(if race { 0.9 } else { 0.35 }) < 0.8;
         let collectors = collectors(rig);
         let per = collectors.iter().map(|k| k.len()).max().unwrap_or(1);
         // what a cast / integrated manifold leaves of the nominal runner
@@ -155,7 +172,7 @@ impl Sizes {
             "4-2-1" | "tri-y" => Header::Stepped,
             // "auto": equal race headers go n-1; a road car's four (or six)
             // cylinders pair up first.  A turbo manifold has no room for it.
-            _ if !turbo && per % 2 == 0 && per >= 4 && equality < 0.8 && !rig.stubs => Header::Stepped,
+            _ if !turbo && per % 2 == 0 && per >= 4 && paired && !rig.stubs => Header::Stepped,
             _ => Header::Single,
         };
         // stepped: partners fire as far apart as they can
@@ -199,10 +216,42 @@ impl Sizes {
                 }
             }
         }
+        // Six in a row have a manifold for the front three and one for the rear
+        // three (LP640 and Aventador: four to an engine in the parts catalogue).
+        // They fire in turn, and the front one is three bores further from where
+        // the two meet; what the bends do not make up for is order 1.5, 4.5, 7.5:
+        // the rasp of a six.  A four's pairs (1-4, 2-3) have one middle; theirs are
+        // just bent differently.
+        let secondary = groups
+            .iter()
+            .map(|set| {
+                let at = |g: &Vec<usize>| g.iter().map(|p| rig.axial[port_cyl(rig, *p)]).sum::<f64>() / g.len() as f64;
+                let rear = set.iter().map(at).fold(f64::MAX, f64::min);
+                let one_middle = set.iter().all(|g| at(g) - rear < 0.5 * bore);
+                set.iter()
+                    .enumerate()
+                    .map(|(i, g)| {
+                        let more = if one_middle {
+                            0.07 * 0.6 * nominal * (i > 0) as usize as f64
+                        } else if c.manifold_offset_m < 0.0 {
+                            APART * (at(g) - rear)
+                        } else if at(g) - rear >= 0.5 * bore {
+                            c.manifold_offset_m.min(1.0)
+                        } else {
+                            0.0
+                        };
+                        0.6 * nominal + more
+                    })
+                    .collect()
+            })
+            .collect();
         // Built to a tolerance, never equal to the millimetre.
         for (i, l) in primary.iter_mut().enumerate() {
             let t = ((i * 7 + 3) % 5) as f64 / 2.0 - 1.0;
-            *l = (*l * (1.0 + 0.012 * t)).max(0.10);
+            // (or by as much as its maker says; then the second five differ too)
+            let other = ((i * 7 + 3 + 3 * (i / 5)) % 5) as f64 / 2.0 - 1.0;
+            let off = if c.header_spread_mm > 0.0 { 1e-3 * c.header_spread_mm * other } else { 0.012 * t * *l };
+            *l = (*l + off).max(0.10);
         }
         if c.header_unequal_m > 0.0 && collectors.len() == 2 {
             for p in &collectors[1] {
@@ -223,7 +272,11 @@ impl Sizes {
         // sides alike, because more costs scavenging on one bank; those that
         // do not (a boxer with one turbo at the side) are known for it.  What
         // makes a cross-plane V8 uneven is its crank, not its headers.
-        let unequal_run = if c.header_unequal_m == 0.0 && collectors.len() == 2 {
+        let unequal_run = if collectors.len() != 2 {
+            0.0
+        } else if c.bank_offset_m > 0.0 {
+            c.bank_offset_m.min(1.0)
+        } else if c.header_unequal_m == 0.0 {
             640.0 * c.header_unequal_phys_deg.max(0.0) / (6.0 * 0.85 * c.redline_rpm)
         } else {
             0.0
@@ -256,11 +309,11 @@ impl Sizes {
         let systems = if joined { 1.0 } else { n_col };
         let total_box = silencer_volume(c, rig, vd_real, turbo) / systems;
         let boxes = if total_box > 0.35 * vd_real / systems {
-            let (front, main) = silencers(c, total_box > 1.6 * vd_real / systems);
-            // A resonator under the floor and the main silencer at the back;
-            // the front one is the small one: a quarter (estimate, 0.15-0.4).
             // A flap sits at the main one.
             let past = c.has_cat && flaps(c, rig);
+            let (front, main) = silencers(c, rig, total_box > 1.6 * vd_real / systems, past);
+            // A resonator under the floor and the main silencer at the back;
+            // the front one is the small one: a quarter (estimate, 0.15-0.4).
             match front {
                 Some(front) => vec![Silencer { kind: front, volume: 0.25 * total_box, past: false }, Silencer { kind: main, volume: 0.75 * total_box, past }],
                 None => vec![Silencer { kind: main, volume: total_box, past }],
@@ -309,13 +362,13 @@ impl Sizes {
             collectors,
             header,
             groups,
-            secondary: 0.6 * nominal,
+            secondary,
             branch_area,
             main_area,
             joined,
             run,
             unequal_run,
-            cat: c.has_cat && !rig.stubs,
+            cat: c.cats() && !rig.stubs,
             gpf: c.has_gpf,
             // cell pitch less a 0.11 mm wall and the washcoat
             cat_channel_radius: 0.5 * (bpp - 0.16e-3),
@@ -345,10 +398,22 @@ impl Sizes {
 
 /// What is in the boxes: (front, main).  `silencer_layout` says it where a
 /// source does: one word is the main silencer, two are front and main, and a
-/// single box is written "none+packed".  Whatever it leaves open goes by rule:
-/// a front box where there is `much` volume to house, always straight through,
-/// and the main one after the old label `muffler_type`.
-fn silencers(c: &Cfg, much: bool) -> (Option<BoxKind>, BoxKind) {
+/// single box is written "none+packed".  Whatever it leaves open goes by rule.
+///
+/// A front box, always straight through, where there is `much` volume to house and
+/// a floor to hang it under: behind an engine that sits in the back there is room for
+/// one box and a metre of pipe.
+///
+/// The main one of a car that had to pass the noise test is a row of chambers: they
+/// hold down the low orders, which is what the test is about, and wool does not
+/// (an NSX's has five chambers and no wool, see _SILENCERS in engine_sim/presets.py).
+/// Three kinds go by the old label `muffler_type`: one that an open flap leads `past`,
+/// one of a car that never was tested, and one behind a turbine, which has taken
+/// the low orders down already and wants no back pressure.  The label used to speak
+/// for all of them, and two boxes of wool let an exhaust get no louder with speed: -25
+/// to +10 dB per decade where petrol engines have 45 (v2/REFERENCE.md, 4a and 4b),
+/// until at the redline of an NSX or a Carrera GT one heard the gears.
+fn silencers(c: &Cfg, rig: &Rig, much: bool, past: bool) -> (Option<BoxKind>, BoxKind) {
     let kind = |word: &str| match word.trim() {
         "packed" => Some(BoxKind::Packed),
         "chambered" => Some(BoxKind::Chambered),
@@ -358,8 +423,9 @@ fn silencers(c: &Cfg, much: bool) -> (Option<BoxKind>, BoxKind) {
         Some((front, main)) => (Some(kind(front)), main),
         None => (None, c.silencer_layout.as_str()),
     };
-    let label = if c.muffler_type == "absorptive" { BoxKind::Packed } else { BoxKind::Chambered };
-    (front.unwrap_or(much.then_some(BoxKind::Packed)), kind(main).unwrap_or(label))
+    let wool = c.muffler_type == "absorptive" && (past || !c.has_cat || c.is_turbo());
+    let floor = rig.engine_pos[1] > 0.0;
+    (front.unwrap_or((much && floor).then_some(BoxKind::Packed)), kind(main).unwrap_or(if wool { BoxKind::Packed } else { BoxKind::Chambered }))
 }
 
 /// Gas volume of all silencer boxes together (m^3).
@@ -423,6 +489,8 @@ pub struct Stock {
     pub past: f64,
     /// ... and there is one
     pub valve: bool,
+    /// cylinders whose pipes meet first, by collector
+    pub sets: Vec<Vec<Vec<usize>>>,
 }
 
 impl Stock {
@@ -448,7 +516,8 @@ impl Stock {
                 past = works / b.1;
             }
         }
-        Stock { radius: [s.rated, 0.5 * s.rated].map(|flow| (s.size(flow) / std::f64::consts::PI).sqrt()), boxes, past, valve }
+        let sets = s.groups.iter().map(|k| k.iter().map(|g| g.iter().map(|p| port_cyl(&rig, *p)).collect()).collect()).collect();
+        Stock { radius: [s.rated, 0.5 * s.rated].map(|flow| (s.size(flow) / std::f64::consts::PI).sqrt()), boxes, past, valve, sets }
     }
 }
 
@@ -501,15 +570,30 @@ mod tests {
         c
     }
     #[test]
-    fn silencers_go_by_the_old_label_until_somebody_looked_inside() {
-        // much silencer: two boxes; little of it: one
-        let (mut much, mut little) = (car("a3"), car("aven"));
+    fn silencers_go_by_what_the_car_had_to_do_until_somebody_looked_inside() {
+        // Much silencer: two boxes; little of it, here past an open flap: one.
+        let (mut much, mut little, mut blown) = (car("ek9"), car("aven"), car("a3"));
+        assert!(!much.stock_flap() && little.stock_flap() && !blown.stock_flap());
+        // The old label speaks where nobody had to pass a test with what is left, and
+        // behind a turbine ...
         for (label, main) in [("absorptive", Packed), ("reflective", Chambered)] {
-            much.muffler_type = label.into();
-            little.muffler_type = label.into();
-            assert_eq!(boxes(&much), [Packed, main]);
+            for c in [&mut much, &mut little, &mut blown] {
+                c.muffler_type = label.into();
+            }
             assert_eq!(boxes(&little), [main]);
+            assert_eq!(boxes(&blown), [Packed, main]);
+            // ... and chambers hold down the low orders of all the others
+            assert_eq!(boxes(&much), [Packed, Chambered]);
         }
+        // one box behind an engine in the back, however large
+        for (key, kind) in [("nsx", Chambered), ("cgt", Chambered), ("zonda", Chambered), ("930", Packed)] {
+            let c = car(key);
+            let s = Sizes::new(&c, &Rig::new(&c));
+            assert_eq!(boxes(&c), [kind], "{key}");
+            assert!(s.boxes[0].volume * if s.joined { 1.0 } else { 2.0 } > 4.0 * c.displacement(), "{key}");
+        }
+        much.silencer_layout = "packed".into();
+        assert_eq!(boxes(&much), [Packed, Packed]);
         little.silencer_layout = "packed".into();
         assert_eq!(boxes(&little), [Packed]);
         much.silencer_layout = "chambered".into();

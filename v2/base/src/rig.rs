@@ -358,6 +358,8 @@ impl Rig {
             gearbox_pos: match (body, c.engine_layout.as_str()) {
                 (Body::Truck, _) => [0.0, 0.9, 0.9],
                 (Body::Aircraft, _) => [0.0, 2.0, 1.9],
+                // in front of the engine, between the seats (Countach and after)
+                (_, "mid") if c.gearbox_place == "ahead" => [0.0, -0.1, 0.35],
                 (_, "mid") => [0.0, -1.5, 0.35],
                 (_, "rear") => [0.0, -1.0, 0.35],
                 _ => [0.0, 0.55, 0.4],

@@ -398,7 +398,7 @@ impl Shells {
         // 5-8 kg/m of pipe, catalyst and a silencer that weighs with its size
         let line = 2.0 * PI * pipe.r * pipe.h * pipe.mat.rho;
         let mass = (runs.max(1) as f64 * line * run_len * 1.4
-            + if drawn.map_or(cfg.has_cat, |d| d.cat) { 6.0 } else { 0.0 }
+            + if drawn.map_or(cfg.cats(), |d| d.cat) { 6.0 } else { 0.0 }
             + 900.0 * can.0.min(0.03) * (pipe.mat.rho / 7850.0))
             .max(3.0);
         // hung for 12 Hz (8-15 usual); a single-seater's pipes are braced

@@ -398,9 +398,7 @@ impl Exhaust {
                         let part: Vec<usize> = group.iter().map(|p| runner[*p]).collect();
                         let area = s.primary_area * if part.len() > 2 { 1.7 } else { 1.35 };
                         let f = part.len() as f64 * per_port;
-                        // the two secondaries are bent differently
-                        let len = s.secondary * if g == 0 { 1.0 } else { 1.07 };
-                        let l = bld.line(len, area, Feed::Lines(part.clone()), f);
+                        let l = bld.line(s.secondary[ci][g], area, Feed::Lines(part.clone()), f);
                         let mut e: Vec<usize> = part.iter().map(|p| b(*p)).collect();
                         e.push(a(l));
                         let j = bld.net.junction(e, 0.03 * area, l);
@@ -445,7 +443,12 @@ impl Exhaust {
             bld.arms(j);
             x.lead.push(lead);
             x.slug_v = vol;
-            let runners: f64 = col.iter().map(|p| s.primary[*p] * s.primary_area).sum();
+            // all there is between the valves and the merge
+            let second: f64 = match s.header {
+                Header::Stepped if s.groups[ci].len() > 1 => joined.iter().map(|l| bld.net.lines[*l].length * bld.net.lines[*l].area).sum(),
+                _ => 0.0,
+            };
+            let runners = col.iter().map(|p| s.primary[*p] * s.primary_area).sum::<f64>() + second;
             let zone_seed = bld.seed();
             x.zones.push(Zone::new(j, runners + vol, zone_seed));
 

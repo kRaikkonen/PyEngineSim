@@ -67,7 +67,7 @@ fn run() -> Result<(), String> {
     if a.iter().any(|x| x == "--pipes") {
         let s = v2_gas::sizes::Stock::new(&c);
         let b: Vec<String> = s.boxes.iter().map(|(k, v)| format!("[\"{}\",{:.2}]", if *k == v2_gas::sizes::BoxKind::Packed { "perforated" } else { "chambered" }, 1e3 * v)).collect();
-        writeln!(out, "{{\"bore\":[{:.1},{:.1}],\"boxes\":[{}],\"valve\":{}}}", 2e3 * s.radius[0], 2e3 * s.radius[1], b.join(","), s.valve).map_err(|e| e.to_string())?;
+        writeln!(out, "{{\"bore\":[{:.1},{:.1}],\"boxes\":[{}],\"valve\":{},\"sets\":{}}}", 2e3 * s.radius[0], 2e3 * s.radius[1], b.join(","), s.valve, format!("{:?}", s.sets).replace(' ', "")).map_err(|e| e.to_string())?;
         return Ok(());
     }
     if let Some(list) = text("--gains") {

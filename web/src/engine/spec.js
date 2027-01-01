@@ -19,7 +19,7 @@ export function spec(key, c) {
   s.train = c.valvetrain === 'ohv' ? 'ohv' : c.valvetrain === 'sohc' || SOHC(key) ? 'sohc' : 'dohc';
   s.finger = s.train === 'dohc' && FINGER(key);
   s.old = ['carb', 'mech'].includes(c.injection) && !/^(7|f2007|r25|cgt|clkgtr|zonda|zondar)$/.test(key); s.distributor = !s.diesel && (s.old || DISTRIB(key)); s.carb = c.injection === 'carb'; s.direct = ['direct', 'dual', 'diesel'].includes(c.injection);
-  s.itb = !!c.individual_throttle; s.auto = c.gearbox_type === 'at'; s.vvt = !!c.variable_valve && c.variable_valve !== 'VTEC'; s.valves = c.valves_per_cyl; s.cat = !!c.has_cat; s.gpf = !!c.has_gpf; s.racing = !c.has_cat;
+  s.itb = !!c.individual_throttle; s.auto = c.gearbox_type === 'at'; s.vvt = !!c.variable_valve && c.variable_valve !== 'VTEC'; s.valves = c.valves_per_cyl; s.cat = !!c.has_cat && !c.real_no_cat; s.gpf = !!c.has_gpf; s.racing = !c.has_cat;
   if (kind === 'rotary') { s.rotors = n / 2; return s; }
   // heads: rows less than 20 degrees apart sit under one head (VR, W)
   s.rows = deg.map((d) => ({ deg: d, cyl: cy.map((k, i) => i).filter((i) => cy[i].bank_angle_deg === d) }));

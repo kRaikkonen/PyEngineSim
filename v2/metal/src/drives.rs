@@ -18,6 +18,17 @@ use v2_base::{Body, Bus, Cfg, Kind, Rig};
 /// (ISO 6336) x 20-25 mm = 3e8; shafts and bearings in series halve it.
 const K_MESH: f64 = 1.5e8;
 
+/// What a car that is known for its whine (`Cfg::whine`) pushes a wall of its gearbox
+/// with at 800 rad/s, N.  Two recordings of a Murcielago have a line at 19.5 times
+/// crank speed in every gear: a wheel of 39 teeth at half crank speed.  Which one is
+/// not known (a chain wheel, a pump's gear).  It comes out of the noise at 6000 rpm;
+/// by 7300 it is 3-6 dB under the firing order in the cabin and 18 from behind.  Nothing
+/// at the front of the engine is heard like that through a bulkhead, so it is put
+/// where the cabin is next to it, in the box between the seats: a helical wheel's
+/// thrust on the wall its bearing sits in.  The strength is the recordings'.
+const SONG: f64 = 450.0;
+const SONG_RISE: i32 = 3;
+
 #[derive(Clone, Debug)]
 struct Mesh {
     /// shaft position, turns
@@ -68,6 +79,8 @@ pub struct Teeth {
     pub gearbox: f32,
     /// on the final drive's
     pub axle: f32,
+    /// a wheel that sings: thrust on the wall that holds it
+    pub song: f32,
 }
 
 struct Pump {
@@ -89,6 +102,7 @@ pub struct Drives {
     wheel: f64,
     final_drive: f64,
     timing: Option<Mesh>,
+    song: Vec<Mesh>,
     oil: Mesh,
     ring: Mesh,
     input: Mesh,
@@ -136,9 +150,14 @@ impl Drives {
         } else {
             geared_timing(rig, size).then(|| Mesh::new(41.0, 0.5, 0.7, rng))
         };
+        let newton = |n: f64| n / K_MESH * 1e6;
+        let song = cfg.whine().iter().map(|(order, db)| {
+            let n = SONG * 10f64.powf(db / 20.0);
+            Mesh::new((2.0 * order).round(), newton(n), newton(0.1 * n), rng)
+        }).collect();
         // A gerotor pump moves oil in 7-11 gulps a turn: +-8 % of 4.5 bar on
         // 10 cm2 is ~+-35 N, uneven lobe to lobe.
-        let oil = Mesh::new(9.0, 20.0 / K_MESH * 1e6, 20.0 / K_MESH * 1e6, rng);
+        let oil = Mesh::new(9.0, newton(20.0), newton(20.0), rng);
         let pump = match cfg.injection.as_str() {
             // Petrol: 10 mm plunger, 50 bar at idle to 200 at full load, three
             // or four lobes on the cam.  Diesel common rail: 8 mm, 300-1800.
@@ -167,6 +186,7 @@ impl Drives {
             wheel: cfg.wheel_radius.max(0.1),
             final_drive: cfg.final_drive.max(1.0),
             timing,
+            song,
             oil,
             // starter pinion on the flywheel's ring gear, open and dry
             ring: Mesh::new(132.0, 1.0, 1.2, rng),
@@ -207,6 +227,10 @@ impl Drives {
         if let Some(t) = &mut self.timing {
             let busy: f32 = bus.gas.cyl.iter().map(|c| pull(c.lift_in) + pull(c.lift_ex)).sum();
             out.front += t.step(turn) * (0.25 + 0.5 * busy + 0.5 * carried) * (om / 60.0).min(1.0) as f32;
+        }
+        if !self.song.is_empty() {
+            let hard = (om / 800.0).min(1.3).powi(SONG_RISE) as f32;
+            out.song = self.song.iter_mut().map(|m| m.step(0.5 * turn)).sum::<f32>() * hard;
         }
         // film pressure needs a few hundred rpm to build
         let oiled = (om / 60.0).min(1.0) as f32;

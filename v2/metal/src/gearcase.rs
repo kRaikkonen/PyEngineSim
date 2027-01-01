@@ -11,8 +11,8 @@ use v2_base::dsp::Rng;
 use v2_base::Body;
 
 /// teeth on the bearings, knocks (dogs, backlash), acceleration of the flange,
-/// final drive
-const INPUTS: usize = 4;
+/// final drive, thrust along a shaft
+const INPUTS: usize = 5;
 
 pub struct Gearcase {
     bank: Bank,
@@ -31,6 +31,8 @@ impl Gearcase {
         // a bearing seat gives by F/K, K ~ 4e8 N/m, and carries the wall along
         let seat = 4e8 * big * mat.e / 71e9;
         let mut b = Builder::new(sr, INPUTS, 1);
+        // its own dice: the rest keeps its individual tuning
+        let mut own = Rng::new(0x7457 ^ (size.length * 1e6) as u64);
         for _panel in 0..3 {
             let (a, w) = (a * (1.0 + 0.2 * rng.white() as f64), w * (1.0 + 0.2 * rng.white() as f64));
             for (m, n) in [(1usize, 1usize), (2, 1), (1, 2), (3, 1), (2, 2), (3, 2), (1, 3), (4, 1)] {
@@ -44,7 +46,10 @@ impl Gearcase {
                 let ride = mass * (2.0 * PI * f).powi(2) / seat * reach;
                 // walls beside a stiff flange follow a third to a half of it (0.3-0.8)
                 let mut near = || 0.4 + 0.8 * rng.uniform();
-                let shape = [ride * near(), ride * near(), -mass * reach * 0.35, ride * near()];
+                // A thrust bearing sits in a wall and pushes it square on, where the
+                // mode may be anything from nothing to its full height
+                let wall = own.white();
+                let shape = [ride * near(), ride * near(), -mass * reach * 0.35, ride * near(), 0.6 * wall as f64];
                 let sign = if near() > 0.8 { 1.0 } else { -1.0 };
                 let out = sign * 0.5 * gain(a * w, plate_sigma(f, a, w, m, n)) / hp.at(f);
                 // 0.04 of its own (oil, bolted flanges; range 0.03-0.08) and 0.06
@@ -56,11 +61,11 @@ impl Gearcase {
         Gearcase { bank: b.build(), hp, last: 0.0, sr: sr as f32 }
     }
     #[inline]
-    pub fn step(&mut self, teeth: f32, knock: f32, axle: f32, flange: f32) -> f32 {
+    pub fn step(&mut self, teeth: f32, knock: f32, axle: f32, flange: f32, thrust: f32) -> f32 {
         let a = (flange - self.last) * self.sr;
         self.last = flange;
         let mut out = [0.0];
-        self.bank.step(&[teeth, knock, a, axle], &mut out);
+        self.bank.step(&[teeth, knock, a, axle, thrust], &mut out);
         self.hp.run(out[0])
     }
     pub fn list(&self) -> Vec<(f64, f64)> {

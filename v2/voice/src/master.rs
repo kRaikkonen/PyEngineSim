@@ -32,7 +32,7 @@
 //! therefore louder than the silencer it replaced at every speed, idle included.
 
 use crate::scene::{Ears, LAYERS};
-use crate::tone::{balance, Balance, Shares, Tone, BANDS};
+use crate::tone::{balance, Balance, Desk, Shares, Tone, BANDS};
 use crate::{Core, View};
 use v2_base::dsp::Biquad;
 use v2_base::{Cfg, Drive, Rig};
@@ -47,7 +47,7 @@ const KEEP: f64 = 0.5;
 const IDLE_UNDER: (f64, f64) = (15.0, 20.0);
 /// where full load is listened to, share of the redline, and how far the speed
 /// glides each way meanwhile: one resonance hit or missed does not set the level
-const LISTEN: [f64; 3] = [0.35, 0.65, 0.88];
+pub const LISTEN: [f64; 3] = [0.35, 0.65, 0.88];
 const GLIDE: f64 = 0.12;
 /// highest peak full load may reach before the limiter: it has 1.5 dB to do at
 /// the single highest firing of a stock car
@@ -114,6 +114,7 @@ pub struct Take {
     /// samples before the part that counts
     lead: usize,
     sr: f64,
+    desk: Desk,
 }
 
 /// One operating point, while the speed glides from `rpm.0` to `rpm.1`.
@@ -140,7 +141,7 @@ pub fn listen(cfg: &Cfg, rig: &Rig, sr: f64, rpm: (f64, f64), pedal: f64, settle
             x.push(ear.everywhere(&core.bus).map(|o| std::array::from_fn(|e| o.iter().map(|l| l[e]).sum())));
         }
     }
-    Take { x, lead: warm, sr }
+    Take { x, lead: warm, sr, desk: Desk::new(cfg, rig) }
 }
 
 impl Take {
@@ -148,7 +149,7 @@ impl Take {
     pub fn loud(&self, own: &Balance) -> [[Loud; 3]; 2] {
         let moment = (0.1 * self.sr) as usize;
         let one = |v: usize, desk: bool| {
-            let mut tone = Tone::<2>::new(*own, self.sr);
+            let mut tone = Tone::<2>::new(&self.desk, *own, self.sr);
             tone.aim(if desk { 1.0 } else { 0.0 }, crate::VIEWS[v]);
             let mut k: [KWeight; 2] = std::array::from_fn(|_| KWeight::new(self.sr));
             let (mut sum, mut most, mut peak) = (0.0f64, 0.0f64, 0.0f64);
@@ -172,7 +173,7 @@ impl Take {
     }
     /// Share of each octave on a desk that knows nothing of the car.
     pub fn shares(&self, v: usize) -> [f64; BANDS] {
-        let mut tone = Tone::<2>::new(Balance::default(), self.sr);
+        let mut tone = Tone::<2>::new(&self.desk, Balance::default(), self.sr);
         tone.aim(1.0, crate::VIEWS[v]);
         let mut s = Shares::new(self.sr);
         for (n, x) in self.x.iter().enumerate() {
@@ -212,7 +213,8 @@ impl Calibration {
         let own = like.copied().unwrap_or_else(|| {
             // full load only; each third of the range counts alike
             let s: [[[f64; BANDS]; 3]; 3] = abreast(|i| std::array::from_fn(|v| takes[i + 1].shares(v)));
-            std::array::from_fn(|v| balance(std::array::from_fn(|b| s.iter().map(|s| s[v][b]).sum::<f64>() / 3.0), crate::VIEWS[v]))
+            let desk = Desk::new(cfg, rig);
+            std::array::from_fn(|v| balance(&desk, std::array::from_fn(|b| s.iter().map(|s| s[v][b]).sum::<f64>() / 3.0), crate::VIEWS[v]))
         });
         let got: [[[Loud; 3]; 2]; 4] = abreast(|i| takes[i].loud(&own));
         let loud = std::array::from_fn(|t| std::array::from_fn(|i| got[i][t]));
@@ -382,10 +384,11 @@ impl Master {
         // under the hearing range there is only cone travel: the lowest half
         // order that matters (a V8 idling at 700) is kept
         let hp = Biquad::highpass(18.0, std::f64::consts::FRAC_1_SQRT_2, sr);
+        let desk = Desk::new(cfg, &Rig::new(cfg));
         let tau = |t: f64| (1.0 - (-1.0 / (t * sr)).exp()) as f32;
         Master {
             curve,
-            tone: Tone::new(cal.map(|c| c.own).unwrap_or_default(), sr),
+            tone: Tone::new(&desk, cal.map(|c| c.own).unwrap_or_default(), sr),
             amount: 0.0,
             step,
             gain_db: [-26.0; 3],

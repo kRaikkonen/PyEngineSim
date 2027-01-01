@@ -411,6 +411,26 @@ class Engine:
     real_power_kw: float = 0.0       # what it really makes (power_limit_kw)
     real_ball_bearing: bool = False  # turbo_ball_bearing
     real_no_balance: bool = False    # it has none, whatever balance_shaft says
+    real_balance: bool = False       # it has one (or a weight on a timing gear)
+    real_flap: bool = False          # a flap past the silencer that the rule does not
+    real_no_flap: bool = False       #   know of; or none where the rule thinks there is
+    real_no_cat: bool = False        # a car for the road from before catalysts
+    real_sound_channel_lo_hz: float = 0.0
+    real_sound_channel_hi_hz: float = 0.0
+    real_muffler_valve_rpm: float = 0.0
+    real_intake_port2_rpm: float = 0.0
+    # More of the real car that only V2 reads; 0 / "" = not known, go by the rule.
+    header_spread_mm: float = 0.0    # "equal" primaries differ by up to this
+    bank_offset_m: float = 0.0       # one bank's way to where both meet, longer by
+    manifold_offset_m: float = -1.0  # six in a row: the front three's way to where
+                                     #   they meet the rear three, longer by; -1 = rule
+    whine_lines: str = ""            # gears or chains that sing at a fixed
+                                     #   order of crank speed: "19.5 22:-8" = order
+                                     #   and dB re the loudest
+    gearbox_place: str = ""          # "ahead" = between the seats of a mid-engine
+                                     #   car, in front of the engine
+    heard_like: str = ""             # recordings this car is balanced by
+                                     #   (v2/voice/src/tone.rs)
     integrated_manifold: bool = False  # exhaust manifold cast into the head (modern
     #                                    turbos): short, hot, tighter & more muffled
     # Cam profile: "mild" (smooth idle), "stock", "hot" (lopey idle + rasp),

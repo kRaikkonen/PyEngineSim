@@ -17,7 +17,7 @@ export function modded(cfg, m) {
   const c = { ...cfg }; if (!m) return c;
   if (m.box) c.gearbox_type = m.box; if (m.teeth) c.straight_cut = m.teeth === 'straight';
   if (m.bov) { c.bov = m.bov; c.bov_flutter = m.bov === 'none'; } if (m.pops) c.anti_lag = true;
-  if (m.ex && m.ex.name !== 'stock') { c.has_gpf = m.ex.cat === 'gpf'; c.has_cat = m.ex.cat !== 'none'; if (m.voice) c.exhaust_design = m.voice; }
+  if (m.ex && m.ex.name !== 'stock') { c.has_gpf = m.ex.cat === 'gpf'; c.has_cat = m.ex.cat !== 'none'; c.real_no_cat = false; if (m.voice) c.exhaust_design = m.voice; }
   return c;
 }
 

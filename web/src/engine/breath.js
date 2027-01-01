@@ -70,19 +70,31 @@ export function breath(k, s) {
     const lo = v3(0, hotv ? 0.9 : Math.abs(d.y) > 0.8 ? -0.35 : -1, Math.abs(d.y) > 0.8 ? sz * 0.0 : 0); let C, flow2;
     if (s.turbos && !sharedTurbo) { C = mean.clone().addScaledVector(d, hotv ? 0.05 : 0.075 + r2 * 0.4).add(v3(0, hotv ? 0.07 : Math.abs(d.y) > 0.8 ? -0.03 : 0.0, 0)); flow2 = hotv ? v3(0, 1, 0) : d.clone().add(v3(0, 0.1, 0)).normalize(); }
     else { const back = s.pro === 'formula' || c.engine_layout !== 'front' ? 0.1 : 0.14; C = v3(Math.max(x1 + 0.02, s.xR - 0.3 * B) + back * 0.6, Math.max(s.panLow + 0.04, mean.y - clamp(prim * 0.45, 0.1, 0.3)), mean.z + d.z * 0.09); if (Math.abs(d.y) > 0.8) { C.y = Math.min(mean.y - 0.1, s.panLow * 0.6); C.z = mean.z * 0.72; } if (hotv) { C = v3(s.xR + 0.04, mean.y + 0.1, mean.z * 0.5); } flow2 = v3(1, 0, 0); }
-    for (const [fi, f] of g.entries()) {
+    // the pipes of one set, as far as the place where they meet
+    const pipes = (set, C) => { for (const [fi, f] of set.entries()) {
       const fm = new T.Matrix4().compose(f.p.clone().addScaledVector(f.d, 0.005), new T.Quaternion().setFromUnitVectors(v3(0, 0, 1), f.d), v3(1, 1, 1)); k.put('exhaustmanifold', e, 'iron', flange(f.r * 1.02, 0.009, 1.75), fm); k.put('gaskets', e, 'steel', flange(f.r, 0.0014, 1.8), new T.Matrix4().compose(f.p.clone().addScaledVector(f.d, 0.0006), new T.Quaternion().setFromUnitVectors(v3(0, 0, 1), f.d), v3(1, 1, 1)));
       if (stub) { k.put('exhaustmanifold', e, 'hot', tube([f.p, f.p.clone().addScaledVector(f.d, 0.06), f.p.clone().addScaledVector(f.d, 0.11).add(v3(0.09, 0, 0))], f.r * 1.15, { caps: false })); continue; }
-      const t = fi / g.length * TAU, ring2 = s.turbos && !sharedTurbo ? 0.55 : 0.95, off = g.length > 1 ? v3(s.turbos && !sharedTurbo ? Math.cos(t) * r * ring2 : 0, Math.sin(t) * r * ring2, s.turbos && !sharedTurbo ? 0 : Math.cos(t) * r * ring2) : v3(), E = C.clone().add(off);
+      const t = fi / set.length * TAU, ring2 = s.turbos && !sharedTurbo ? 0.55 : 0.95, off = set.length > 1 ? v3(s.turbos && !sharedTurbo ? Math.cos(t) * r * ring2 : 0, Math.sin(t) * r * ring2, s.turbos && !sharedTurbo ? 0 : Math.cos(t) * r * ring2) : v3(), E = C.clone().add(off);
       const shape = (b) => (s.turbos && !sharedTurbo ? [f.p, f.p.clone().addScaledVector(d, 0.03 + b * 0.25), E.clone().addScaledVector(flow2, -0.05).add(v3((f.p.x - C.x) * 0.25, hotv ? 0 : b * 0.3, 0)), E] : [f.p, f.p.clone().addScaledVector(d, 0.045 + b * 0.55), v3(lerp(f.p.x, E.x, 0.35) - b * 0.2, lerp(f.p.y, E.y, 0.72) - b * 0.15, E.z + d.z * (0.02 + b * 0.5)), E.clone().add(v3(-0.07 - b * 0.1, 0, 0)), E]);
       let a = 0, z = 0.45, pts; for (let q = 0; q < 14; q++) { const m = (a + z) / 2; pts = shape(m); if (arc(pts) < prim) a = m; else z = m; }
       k.put('exhaustmanifold', e, 'hot', tube(pts, (u) => lerp(f.r * 1.05, r * 1.06, Math.min(1, u * 5)), { seg: 44, round: 16, caps: false })); void lo;
       if (!(s.turbos && !sharedTurbo)) k.put('exhaustmanifold', e, 'steel', ring(r * 1.16, r * 1.04, 0.004, 20, 0.0008), along(pts[pts.length - 1].clone().addScaledVector(flow2, -0.045), pts[pts.length - 1]));
-    }
+    } };
+    // three and three (or two and two) of a row may meet first, each set in front of the next, and go on as one pipe each
+    const sets = s.turbos || stub || hotv ? [] : (c._pipe?.sets || []).flat().map((q) => g.filter((f) => q.includes(f.i))).filter((q) => q.length), far = (q) => Math.max(...q.map((f) => f.p.x)); let cone = r;
+    if (sets.length > 1 && sets.every((q) => q.length > 1) && sets.flat().length === g.length) {
+      const J = C.clone().add(v3(0.1, -0.015, 0)), rs = clamp(r * 1.34, 0.017, 0.034), q0 = Math.abs(d.z) > 0.2 ? d.z : sz * 0.6; sets.sort((a, b) => far(a) - far(b));
+      sets.forEach((q, i) => {
+        const back = i === sets.length - 1, A = back ? C.clone().add(v3(-0.05, 0.028, 0)) : v3(Math.min(far(q) + 0.05, C.x - 0.17 * (sets.length - 1 - i)), C.y + 0.012, C.z + q0 * 0.045), B1 = A.clone().add(v3(0.055, 0, 0)), E = J.clone().add(v3(0, (i - (sets.length - 1) / 2) * rs * 2.02, 0));
+        pipes(q, A); k.put('exhaustmanifold', e, 'hot', lathe([[r * 2.05, 0], [r * 2.1, 0.004], [rs * 1.05, 0.055], [rs * 0.98, 0.055], [r * 1.95, 0]], 30), along(A.clone().add(v3(-0.008, 0, 0)), B1));
+        const L1 = E.x - B1.x; k.put('exhaustmanifold', e, 'hot', tube([B1, v3(B1.x + L1 * 0.25, lerp(B1.y, E.y, back ? 0.2 : 0.35), lerp(B1.z, E.z, 0.05)), v3(B1.x + L1 * 0.72, lerp(B1.y, E.y, back ? 0.8 : 1), lerp(B1.z, E.z, back ? 1 : 0.8)), E], rs, { seg: 30, round: 16, caps: false }));
+      });
+      C = J; cone = rs;
+    } else pipes(g, C);
     if (stub) return;
     // merge cone
     const rc = s.turbos ? Math.max(r * 1.3, r2 * 0.55) : clamp(pipeR, r * 1.2, 0.05), L = s.turbos && !sharedTurbo ? 0.03 : 0.085, end = C.clone().addScaledVector(flow2, L), m = along(C.clone().addScaledVector(flow2, -0.008), end);
-    k.put('exhaustmanifold', e, 'hot', lathe([[r * 2.05, 0], [r * 2.1, 0.004], [rc * 1.06, L], [rc * 0.98, L], [r * 1.95, 0]], 30), m);
+    k.put('exhaustmanifold', e, 'hot', lathe([[cone * 2.05, 0], [cone * 2.1, 0.004], [rc * 1.06, L], [rc * 0.98, L], [cone * 1.95, 0]], 30), m);
     const io = C.clone().addScaledVector(flow2, L * 0.75), side = flow2.clone().cross(v3(0, 0, 1)).lengthSq() > 0.2 ? v3(0, 0.6, sz).normalize() : v3(1, 0.4, 0).normalize(); o2(k, 'o2', io.clone().addScaledVector(side, rc * 0.9), side); s.o2at ??= io.clone().addScaledVector(side, rc + 0.06);
     if (!hotv && s.cat) { const pz = mean.z + d.z * 0.12, xs = (Math.min(...g.map((f) => f.p.x)) + x1) / 2, w = x1 - Math.min(...g.map((f) => f.p.x)) + 0.07; k.put('heatshield', e, 'foil', shield(w), new T.Matrix4().compose(v3(xs, mean.y + 0.02, pz + sz * 0.02), new T.Quaternion().setFromRotationMatrix(new T.Matrix4().makeBasis(v3(0, 1, 0), v3(0, 0, sz), v3(sz, 0, 0))), v3(1, 1, 1))); }
     s.out.push({ p: end, d: flow2.clone(), r: rc, sz, g: gi });

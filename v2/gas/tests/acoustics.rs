@@ -316,6 +316,52 @@ fn steepening_leaves_small_waves_alone() {
     }
 }
 
+/// Header pipes that differ by a few millimetres carry a cylinder's pulse alike, at any
+/// sample rate, and as theory has it.  (Stages in steps of eight, at 48 kHz: the crest's
+/// lead fell from 0.196 of the way at 580 mm to 0.143 at 575, and from 0.184 at 320 mm to
+/// nothing at 315.  47 cars had cylinders on both sides of such an edge, every third one
+/// of a Zonda; at 32 kHz no pipe under 480 mm steepened anything.)
+#[test]
+fn nearly_equal_pipes_are_treated_alike() {
+    // a weak shock runs at the mean of the speeds before and behind it
+    let theory = 0.5 * 0.876 * 45e3 / P_ATM;
+    for sr in [32000.0, 44100.0, 48000.0, 96000.0] {
+        let mut last: Option<f64> = None;
+        let mut line = String::new();
+        for mm in (300..=900).step_by(5) {
+            let length = 1e-3 * mm as f64;
+            // time of arrival of a step of this height, in samples
+            let arrival = |high: f64| {
+                let mut l = Line::new(&LineSpec { length, area: 1.7e-3, wall_radius: 0.0233, roughness: 1.0, t0: 1070.0, crest: 5e4 }, sr);
+                let mut before = 0.0;
+                for i in 0..400 {
+                    let (_, b) = l.arrive();
+                    l.depart(high, 0.0);
+                    if b > 0.5 * high {
+                        return i as f64 - (b - 0.5 * high) / (b - before);
+                    }
+                    before = b;
+                }
+                panic!("nothing came through {mm} mm");
+            };
+            let slow = arrival(10.0);
+            let lead = (slow - arrival(45e3)) / slow;
+            if let Some(l) = last {
+                assert!((lead - l).abs() < 0.035, "{sr} Hz, {mm} mm: {l:.3} -> {lead:.3} of the way");
+            }
+            if mm % 100 == 0 {
+                line += &format!(" {lead:.3}");
+            }
+            // (a short pipe at a low rate has room for a few stages only: a little late)
+            if mm >= 400 {
+                assert!((0.85..1.05).contains(&(lead / theory)), "{sr} Hz, {mm} mm: {lead:.3} of the way, theory {theory:.3}");
+            }
+            last = Some(lead);
+        }
+        println!("{sr} Hz: lead of 45 kPa over 300..900 mm, of the way:{line}; theory {theory:.3}");
+    }
+}
+
 /// Kirchhoff's wall attenuation, alpha = sqrt(omega nu / 2) / (r c) x 1.45.
 #[test]
 fn wall_loss() {

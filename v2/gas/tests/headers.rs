@@ -63,7 +63,8 @@ fn a_long_bank_only_where_it_was_measured() {
     for key in fleet.keys() {
         let c = Cfg::from_fleet(&fleet, key).unwrap();
         let b = Bench::new(&c, SR);
-        assert!(b.gas.sizes.unequal_run == 0.0 || c.header_unequal_phys_deg > 0.0, "{key}: {} m from nowhere", b.gas.sizes.unequal_run);
+        let run = b.gas.sizes.unequal_run;
+        assert!(run == 0.0 || c.header_unequal_phys_deg > 0.0 || run == c.bank_offset_m, "{key}: {run} m from nowhere");
         if c.header_unequal_m > 0.0 {
             long.push(key.to_string());
         }
@@ -94,6 +95,57 @@ fn an_unequal_boxer_rumbles_and_an_equal_one_does_not() {
     let (long, even) = (uneven(0.45), uneven(0.0));
     println!("orders off the firing order: {long:.1} dB unequal, {even:.1} dB equal");
     assert!(long > even + 3.0, "{long} {even}");
+}
+
+/// A race header at 8500 rpm and a stock one at 8490 are not two kinds of thing.  (They
+/// were: 13 cm between the cylinders of a Murcielago, and order 5.5 level with its
+/// multiples.)
+#[test]
+fn equal_enough_goes_by_speed_without_a_step() {
+    let spread = |rpm: f64| {
+        let mut c = cfg("enzo");
+        c.header_equal = -1.0;
+        c.header_equality = -1.0;
+        // (past 8500 "auto" goes from 3-into-1 pairs to six into one: another thing)
+        c.header_layout = "4-2-1".into();
+        c.redline_rpm = rpm;
+        let s = Bench::new(&c, SR).gas.sizes;
+        let (a, b) = s.primary.iter().fold((f64::MAX, 0.0f64), |(a, b), l| (a.min(*l), b.max(*l)));
+        b - a
+    };
+    let all: Vec<(f64, f64)> = (60..=95).map(|r| (r as f64 * 100.0, spread(r as f64 * 100.0))).collect();
+    println!("{}", all.iter().step_by(5).map(|(r, s)| format!("{r:.0}: {:.0} mm", 1e3 * s)).collect::<Vec<_>>().join(", "));
+    assert!(all.windows(2).all(|w| (w[1].1 - w[0].1).abs() < 0.012), "{all:?}");
+    assert!(all[0].1 > 2.0 * all[all.len() - 1].1);
+    // what is known goes before the rule
+    let c = cfg("5");
+    let s = Bench::new(&c, SR).gas.sizes;
+    let mean = s.primary.iter().sum::<f64>() / s.primary.len() as f64;
+    let most = s.primary.iter().map(|l| (l - mean).abs()).fold(0.0, f64::max);
+    println!("LFA: {:.0} mm +-{:.0}", 1e3 * mean, 1e3 * most);
+    // (+-40 is what the maker allows, +-12 what its recorded order 7 says)
+    assert!(most > 0.010 && most < 0.014, "{most}");
+}
+
+/// Three and three along a bank, each with its own manifold, meet after ways that
+/// differ: that is order 1.5, 4.5 and 7.5.  Without the difference a V12 has none.
+#[test]
+fn two_manifolds_to_a_bank_are_heard_between_the_notes() {
+    let speeds = [0.7, 0.8, 0.9];
+    let of = |apart: f64| {
+        let r = each(speeds.to_vec(), |x| {
+            let mut c = cfg("6");
+            c.manifold_offset_m = apart;
+            (c.manifold_offset_m, full_load(&c, x * c.redline_rpm).1)
+        });
+        let mean = |k: usize| r.iter().map(|(_, o)| db(o[k - 1] / o[11])).sum::<f64>() / speeds.len() as f64;
+        // orders 4.5, and 5.5, which it has nothing to do with
+        (mean(9), mean(11))
+    };
+    let (even, odd, far) = (of(0.0), of(0.13), of(0.25));
+    println!("re order 6: 4.5 {:.0} / {:.0} / {:.0} dB with 0 / 13 / 25 cm; 5.5 {:.0} / {:.0} / {:.0}", even.0, odd.0, far.0, even.1, odd.1, far.1);
+    assert!(odd.0 > even.0 + 3.0 && far.0 > odd.0);
+    assert!(odd.1 < -12.0, "a growl beside the note");
 }
 
 /// Nothing about the headers is needed for a cross-plane V8 to be uneven.

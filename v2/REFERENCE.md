@@ -183,6 +183,54 @@ What follows for the older targets: for a four, "energy above 2 kHz" and "half
 orders between" in section 4 have no source of their own.  Order 2 leading, the
 other orders 5-15 dB below it and 5 dB per 1000 rpm have.
 
+## 4b. Sports cars at a meter: how loud, and how much louder with speed
+
+Found 2027-01 when the high-revving cars without a flap turned out no louder at
+8000 rpm than at 3000.  The track's meter stands about 50 ft from a full-throttle
+climb (Laguna Seca).  All of it is what owners and teams read off and wrote down: S,
+weak.
+
+| car | figure | at 6 m behind, full load (D) |
+|---|---|---|
+| 993, stock; Boxster S, stock | 86 dB [1] | 97 |
+| 991 GT3, stock | 99-103, flaps kept shut 92 [2] | 110-114, 103 |
+| 458 Challenge | 102 open, 92-94 with its track silencers [3] | 113, 103-105 |
+| F355 Challenge | 108 open, 89 with silencers [3] | 119, 100 |
+| NSX, stock, standing, no load, 10 ft behind | 84 dB(A) at 5000, 93 at 7000 rpm [4] | 97 loaded |
+
+D: 8 dB for the distance, 3 for standing behind the pipes rather than beside them.
+
+What follows for the model: an exhaust gains about 45 log N (4a), 20 dB from 3000 to
+8000 rpm, and near the redline it stands 10-25 dB over the engine's own noise.  Check
+with a steady run at 35, 50, 65, 80 and 95 % of the redline, the exhaust alone against
+the metal alone.  In 15 to 25 cars it did not: an older voice's label "absorptive" had
+been read as two boxes full of wool.  What a rule may assume instead: a car for the
+road without a flap has a chambered main silencer, unless a turbine stands before it
+and has done much of the work already, and one with its engine in the back or the
+middle has room for that one box only.
+
+Still wrong: at 2500 rpm and full load cars without a flap are some 10 dB louder than
+a pass-by limit of 74-77 dB(A) at 7.5 m lets them be (`tools/v2_passby.py`).
+
+[1] rennlist.com/forums/racing-and-drivers-education-forum/169731, [2] rennlist.com/
+forums/991-gt3-gt3rs-and-911r/1144309, [3] ferrarichat.com/forum/posts/147961376,
+[4] nsxprime.com/threads/stock-exhaust-sound-dba-of-91-nsx.56303.
+
+## 4c. Headers: how equal, by car
+
+An even-firing engine has no half orders of its own: whatever stands between its
+firing orders comes from pipes of unequal length (and from the two banks' share of
+them).  The rule by redline left V12s of 7000-7500 rpm with about 10 cm between
+neighbours, and the half orders within 2-5 dB of everything else, which is the harsh
+buzz those cars had.  What makers and parts drawings say is now in `_HEADERS` of
+`engine_sim/presets.py`, car by car.  But not every half order is wrong: a recorded
+F2004 has 1.5 and 4.5 at -8 and -6 re order 2.5 (section 2), so its pipes are not
+equal to the millimetre either.  Check: the share of the sound in orders that an
+even engine does not have, full load, mean over 50-97 % of the redline.  D: the V12s
+now stand at -12 to -18 dB (they were at -2 to -10), the V10s at -9 to -15.  Still
+high, and nothing found in print that would explain or excuse it: NSX -7, E36 M3 -6.
+The 911s (993 -9, 2.7 RS -7) have unequal pipes on record.
+
 ## 5. The audit
 
 `python tools/v2_audit.py aven,a3` puts cars through these targets (six cars in

@@ -47,7 +47,7 @@ export function stock(s) {
 const PIPE = (c) => c._pipe || { bore: [60, 44], boxes: [['chambered', 12]], valve: false };
 function base(s) {
   const c = s.orig || s.c, P = PIPE(c), last = P.boxes[P.boxes.length - 1], paths = stock(s), one = shared(c, s.start.length > 1);
-  return { v: NOW, paths, bore: Math.round(P.bore[paths.length > 1 ? 1 : 0]), wall: 1.2, mat: 'stainless', cat: c.has_gpf ? 'gpf' : c.has_cat ? 'cat' : 'none', muffler: last ? last[0] : 'none', litres: last ? last[1] : 12, front: P.boxes.length > 1 ? P.boxes[0][1] : 0,
+  return { v: NOW, paths, bore: Math.round(P.bore[paths.length > 1 ? 1 : 0]), wall: 1.2, mat: 'stainless', cat: c.has_gpf ? 'gpf' : c.has_cat && !c.real_no_cat ? 'cat' : 'none', muffler: last ? last[0] : 'none', litres: last ? last[1] : 12, front: P.boxes.length > 1 ? P.boxes[0][1] : 0,
     valve: !!P.valve, x: c.bank_joint === 'y', one, holeBox: 3.5, poroBox: 0.3, tip: 'round', tipLen: 0.12, hole: 6, poro: 0.3, sleeve: 'plain', mirror: true };
 }
 export const PRESETS = ['stock', 'twin', 'side', 'high', 'straight', 'ak'];

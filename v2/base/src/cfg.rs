@@ -11,8 +11,9 @@
 //! the older `variable_valve`, `valve_lift` and `header_type` are only labels
 //! (and sometimes wrong ones); sources stand beside the numbers in
 //! engine_sim/presets.py, `_VALVE_GEAR` and `_HEADERS`.  Not given = a rule.
-//! So do `silencer_layout`, `bank_joint` and `real_*`
-//! (`_SILENCERS`, `_AS_BUILT`).  A `real_*` figure takes the place of the field
+//! So do `silencer_layout`, `bank_joint`, `header_spread_mm`, `bank_offset_m`,
+//! `manifold_offset_m`, `gearbox_place`, `whine_lines`, `heard_like` and `real_*` (`_SILENCERS`,
+//! `_AS_BUILT`).  A `real_*` figure takes the place of the field
 //! of that name that the classic keeps reading: see `Cfg::as_built`.
 
 use crate::json::Json;
@@ -76,7 +77,7 @@ macro_rules! cfg {
                 c.as_built();
                 c.exhaust_design = match j.get("exhaust_design") {
                     None | Some(Json::Null) => None,
-                    Some(d) => Some(crate::design::Design::from_json(d, c.has_cat).map_err(|e| format!("exhaust_design: {e}"))?),
+                    Some(d) => Some(crate::design::Design::from_json(d, c.cats()).map_err(|e| format!("exhaust_design: {e}"))?),
                 };
                 Ok(c)
             }
@@ -114,6 +115,8 @@ cfg! {
         valves_per_cyl = 4.0, throttle_bore_mm = 0.0, vtec_rpm = 0.0,
         wall_thickness_mm = 0.0, cat_cells_cpsi = 400.0, intake_runner_m = 0.3,
         real_power_kw = 0.0,
+        header_spread_mm = 0.0, bank_offset_m = 0.0, manifold_offset_m = -1.0, real_sound_channel_lo_hz = 0.0,
+        real_sound_channel_hi_hz = 0.0, real_muffler_valve_rpm = 0.0, real_intake_port2_rpm = 0.0,
     }
     flag {
         hot_v = false, flex_pipe = false, anti_lag = false, bov_flutter = false,
@@ -121,10 +124,11 @@ cfg! {
         mgu_h = false, open_cockpit = false, individual_throttle = false,
         balance_shaft = false, integrated_manifold = false, is_rotary = false,
         is_w = false, is_radial = false, has_gpf = false, has_cat = true, straight_cut = false,
-        real_ball_bearing = false, real_no_balance = false,
+        real_ball_bearing = false, real_no_balance = false, real_balance = false, real_flap = false, real_no_flap = false,
+        real_no_cat = false,
     }
     text {
-        gearbox_type = "dct", muffler_type = "reflective", silencer_layout = "", bank_joint = "", wastegate = "internal",
+        gearbox_type = "dct", muffler_type = "reflective", silencer_layout = "", bank_joint = "", gearbox_place = "", heard_like = "", whine_lines = "", wastegate = "internal",
         induction = "na", induction_subtype = "", turbo_layout = "", bov = "",
         intake_filter = "airbox", exhaust_grouping = "bank", engine_layout = "front",
         header_type = "auto", header_layout = "", cam_switch = "", valvetrain = "dohc", variable_valve = "", injection = "port",
@@ -140,8 +144,18 @@ impl Cfg {
         if self.real_power_kw > 0.0 {
             self.power_limit_kw = self.real_power_kw;
         }
+        for (own, real) in [
+            (&mut self.sound_channel_lo_hz, self.real_sound_channel_lo_hz),
+            (&mut self.sound_channel_hi_hz, self.real_sound_channel_hi_hz),
+            (&mut self.muffler_valve_rpm, self.real_muffler_valve_rpm),
+            (&mut self.intake_port2_rpm, self.real_intake_port2_rpm),
+        ] {
+            if real > 0.0 {
+                *own = real;
+            }
+        }
         self.turbo_ball_bearing |= self.real_ball_bearing;
-        self.balance_shaft &= !self.real_no_balance;
+        self.balance_shaft = (self.balance_shaft || self.real_balance) && !self.real_no_balance;
     }
     pub fn parse(text: &str) -> Result<Cfg, String> {
         Cfg::from_json(&Json::parse(text)?)
@@ -197,17 +211,22 @@ impl Cfg {
     pub fn direct_injection(&self) -> bool {
         matches!(self.injection.as_str(), "direct" | "dual" | "piezo")
     }
-    /// A flap in the exhaust: a figure says so, or it is a modern sports car.  In
-    /// an exhaust of the player's own there is one if he wants one.
+    /// Catalysts in the exhaust.  (`has_cat` also says that a car had to pass its
+    /// tests for the road; some of those are older than catalysts.)
+    pub fn cats(&self) -> bool {
+        self.has_cat && !self.real_no_cat
+    }
+    /// A flap in the exhaust: somebody who knows the car says so, or it is a modern
+    /// sports car.  In an exhaust of the player's own there is one if he wants one.
     pub fn exhaust_flap(&self) -> bool {
         self.exhaust_design.as_ref().map_or_else(|| self.stock_flap(), |d| d.valve)
     }
     /// ... in the one the car was built with.
     pub fn stock_flap(&self) -> bool {
-        self.muffler_valve_rpm > 0.0
-            || (self.modern_ecu() && self.has_cat && self.exhaust_openness >= 0.55 && self.vehicle_mass < 2300.0
-                // small port-injected engines are from before they were common
-                && self.displacement() * 1e3 > if self.direct_injection() { 1.9 } else { 3.0 })
+        let modern = self.modern_ecu() && self.has_cat && self.exhaust_openness >= 0.55 && self.vehicle_mass < 2300.0
+            // small port-injected engines are from before they were common
+            && self.displacement() * 1e3 > if self.direct_injection() { 1.9 } else { 3.0 };
+        !self.real_no_flap && (self.real_flap || self.muffler_valve_rpm > 0.0 || modern)
     }
     /// Speed at which the big lobe takes over.
     pub fn switch_rpm(&self) -> f64 {
@@ -250,6 +269,18 @@ impl Cfg {
     pub fn has_phaser(&self) -> bool {
         let (ex, inl) = self.phaser_range();
         ex + inl > 0.0
+    }
+    /// What sings beside the exhaust in every gear: (order of crank speed, dB re the
+    /// loudest).
+    pub fn whine(&self) -> Vec<(f64, f64)> {
+        self.whine_lines
+            .split_whitespace()
+            .filter_map(|w| {
+                let (order, db) = w.split_once(':').unwrap_or((w, "0"));
+                Some((order.parse().ok()?, db.parse().ok()?))
+            })
+            .filter(|(order, db): &(f64, f64)| (1.0..100.0).contains(order) && (-60.0..=0.0).contains(db))
+            .collect()
     }
     /// Header as built: "4-1", "4-2-1", "log", "integrated" or "auto".
     pub fn header(&self) -> &str {
@@ -297,6 +328,14 @@ mod tests {
         assert_eq!(get(""), (100.0, false));
         assert_eq!(get(r#","real_power_kw":0.0"#), (100.0, false));
         assert_eq!(get(r#","real_power_kw":150,"real_ball_bearing":true"#), (150.0, true));
+    }
+
+    #[test]
+    fn a_whine_is_read_line_by_line() {
+        let mut c = Cfg::from_fleet(&testkit::fleet(), "a3").unwrap();
+        assert!(c.whine().is_empty());
+        c.whine_lines = "19.5 22:-8 nonsense 28.5:-6 900 3:5".into();
+        assert_eq!(c.whine(), [(19.5, 0.0), (22.0, -8.0), (28.5, -6.0)]);
     }
 
     #[test]

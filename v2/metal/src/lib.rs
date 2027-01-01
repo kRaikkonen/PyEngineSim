@@ -204,7 +204,7 @@ impl Metal {
         );
         let rigid = self.shake * (0.8 * felt.vz + 0.6 * felt.vx) as f32;
         let (header, pipe, hanger) = self.shells.step(bus, &self.port_of, v, felt.outlet, ticks);
-        let case = self.gearcase.step(teeth.gearbox, knock, teeth.axle, v[At::Rear as usize]);
+        let case = self.gearcase.step(teeth.gearbox, knock, teeth.axle, v[At::Rear as usize], teeth.song);
 
         let belt = self.belt.step(bus);
         let out = &mut bus.metal;

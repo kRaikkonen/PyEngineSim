@@ -111,6 +111,41 @@ fn vee_eights() {
 }
 
 #[test]
+fn a_v10_keeps_a_couple_that_turns_backwards() {
+    // Five throws, two rods on each, 72 deg between the banks.  Firing 1-5-2-3-4 along
+    // a bank the throws make 4.98 pitch; two pistons on a pin move like 1 + cos 72 up
+    // and 1 - cos 72 across, and counterweights take the even part, 1, of both.  Left is
+    // cos 72 of it, turning against the crank: equal in pitch and yaw.
+    let c = car("5");
+    let (r, mr, _, pitch) = balance("5");
+    let want = 72f64.to_radians().cos() * 4.98 * mr * pitch;
+    println!("V10 couple: pitch {:.3} yaw {:.3} want {want:.3} (1e-3)", amp(r[0][2]) * 1e3, amp(r[0][3]) * 1e3);
+    assert!((amp(r[0][2]) / want - 1.0).abs() < 0.03 && (amp(r[0][3]) / want - 1.0).abs() < 0.03);
+    assert!(magnitude(&r[0]).0 < 0.02 * mr);
+    // The LFA's first timing wheel, which turns that way, is weighted against it.
+    let run = |weighted: bool| {
+        let mut c = c.clone();
+        c.balance_shaft = weighted;
+        let rig = Rig::new(&c);
+        let mut crank = Crank::new(&c, &rig, &Size::new(&c, &rig), 48e3, &mut Rng::new(1));
+        let mut bus = Bus { omega: 800.0, ..Default::default() };
+        let (mut a, mut b) = (Vec::new(), Vec::new());
+        for i in 0..720 {
+            bus.crank_deg = i as f64;
+            crank.step(&bus, 1.0);
+            a.push(crank.f.pitch as f32);
+            b.push(crank.f.yaw as f32);
+        }
+        let one = |x: &Vec<f32>| order(&[x.clone(), x.clone()].concat(), 720.0, 120.0, 1.0);
+        one(&a).hypot(one(&b))
+    };
+    let (free, with) = (run(false), run(true));
+    println!("order 1 couple at 7640 rpm: {free:.0} Nm, {with:.0} Nm with the weight");
+    assert!(with < 0.35 * free, "{free} {with}");
+    assert!(c.balance_shaft, "the preset has it");
+}
+
+#[test]
 fn boxers_and_radials() {
     for key in ["gdb", "gt3", "917", "wildcat"] {
         let (r, mr, _, _) = balance(key);

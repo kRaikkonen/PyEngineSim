@@ -29,6 +29,8 @@ use v2_base::P_ATM;
 /// the crest speed saturates at twice the speed of sound.
 pub struct Steepener {
     blocks: Vec<Block>,
+    /// where in the last block the last stage sits
+    last: usize,
 }
 
 /// Stages worked on together.
@@ -56,13 +58,12 @@ fn shift(x: f32, l: &Lanes) -> Lanes {
 }
 
 impl Steepener {
-    /// `stages`: a multiple of `LANES`.
     pub fn new(stages: usize) -> Steepener {
         let z = [0.0; LANES];
-        Steepener { blocks: vec![Block { u: z, u1: z, f1: z, d1: z }; stages / LANES] }
+        Steepener { blocks: vec![Block { u: z, u1: z, f1: z, d1: z }; stages.div_ceil(LANES)], last: (stages + LANES - 1) % LANES }
     }
     pub fn stages(&self) -> usize {
-        self.blocks.len() * LANES
+        (self.blocks.len() * LANES).saturating_sub(LANES - 1 - self.last)
     }
     /// Delay of an infinitesimal wave, in samples.
     pub fn delay(&self) -> f64 {
@@ -77,7 +78,9 @@ impl Steepener {
         let inv = 1.0 / lam;
         // what enters the first stage (next sample), and the step it makes
         let mut into = x;
-        let mut front = self.blocks.first().map_or(0.0, |b| x - b.u[0]);
+        let Some(first) = self.blocks.first() else { return x };
+        let mut front = x - first.u[0];
+        let mut out = [0.0f32; LANES];
         for k in &mut self.blocks {
             let Block { u, u1, f1, d1 } = *k;
             // The steps on either side of the one a flux stands on.  The newer
@@ -85,7 +88,6 @@ impl Steepener {
             // it differs by one stage's steepening.
             let (newer, older) = (shift(front, &d1), d1);
             let mut f = [0.0f32; LANES];
-            let mut out = [0.0f32; LANES];
             let mut step = [0.0f32; LANES];
             for j in 0..LANES {
                 let w = (u[j] - mean) * lam;
@@ -119,7 +121,7 @@ impl Steepener {
             into = out[LANES - 1];
             front = older[LANES - 1];
         }
-        into
+        out[self.last % LANES]
     }
 }
 
@@ -276,8 +278,12 @@ impl Line {
         let shortest = s.length / 780.0 * sr;
         // a stage can advance a crest by one sample
         let advance = 0.876 * s.length / 560.0 * sr * s.crest / P_ATM;
-        let room = ((shortest - 3.5) / (2 * LANES) as f64).max(0.0).floor().min(6.0);
-        let stages = |advance: f64| (advance / LANES as f64 + 0.3).round().min(room) as usize * LANES;
+        let room = ((shortest - 3.5) / 2.0).max(0.0).floor().min((6 * LANES) as f64);
+        // As many as the crest needs, eight at least, as far as there is room; none
+        // for what would not move it by two samples.  Counted one by one: in eights,
+        // headers of 575 and 580 mm got 8 and 16 of them, the crests of 47 cars came
+        // early from some cylinders and late from others, and a V12 growled.
+        let stages = |advance: f64| if advance < 1.6 { 0 } else { advance.ceil().max(LANES as f64).min(room) as usize };
         let max = s.length / slowest * sr + 8.0;
         let c = sound(s.t0);
         let d = s.length / c * sr;

@@ -20,10 +20,18 @@
 //! octave (`balance`), worked out from its silent run and kept beside its
 //! loudness.  It is the car's as it was built: what is changed on it is heard.
 //!
+//! That one curve is wrong for an engine that fires 400 times a second and more.
+//! Brought to the same shares as a Golf, a V12 gets a boom out of its half orders
+//! and a hard top, and sounds like neither the real one nor the older voice.  In
+//! recordings its balance goes with its firing frequency (`HOWL`), so there the
+//! curve is left out, and the car's own balance brings it to that.  In between, the
+//! two are mixed (`Desk`).
+//!
 //! Nothing here adds a tone: it only weighs the ones that are there.
 
 use crate::View;
 use v2_base::dsp::Biquad;
+use v2_base::{Cfg, Kind, Rig};
 
 /// high-pass (Hz); low shelf (Hz, dB, Q); bell (Hz, dB, Q); high shelf (Hz, dB,
 /// Q); all over (dB)
@@ -49,12 +57,91 @@ const LIKED: [[f64; BANDS]; 2] = [
     [-22.9, -8.2, -8.0, -7.4, -9.7, -6.2, -11.3, -19.9],
     [-20.9, -5.8, -7.6, -7.7, -10.3, -9.9, -15.0, -24.2],
 ];
+/// The same in recordings of engines that howl, against pitch: dB per octave from
+/// four octaves below the firing frequency to five above it, every half octave.  Full
+/// load between 40 and 100 % of the redline: a Murcielago in Gran Turismo 7 (recorded
+/// from the real car; stock and racing exhaust) and The Crew Motorfest, an LFA in
+/// Gran Turismo 7 (both exhausts).  They lie +-3.2 dB round it from behind and +-4.0
+/// in the cabin.
+const HOWL: [[f64; 19]; 2] = [
+    [-36.7, -37.9, -34.5, -24.3, -19.5, -14.6, -10.7, -6.6, -4.6, -3.5, -5.0, -6.6, -9.4, -14.5, -19.0, -26.1, -30.1, -29.7, -26.7],
+    [-34.9, -36.3, -35.4, -28.4, -22.6, -15.7, -11.9, -9.0, -5.9, -5.7, -5.8, -4.5, -5.5, -9.6, -14.2, -20.3, -24.0, -24.5, -23.9],
+];
+/// Firing frequency at 88 % of the redline from which on an engine begins to be one of
+/// those, and where it is one altogether (Hz): a flat six at 8000, a V12 at 6200.
+const HOWLS: (f64, f64) = (400.0, 620.0);
+/// Cars held against recordings of their own, mean over the speed range.  The
+/// Aventador stands halfway between the curve above and the older voice, whose
+/// Aventador is the one that is liked best.
+const KNOWN: [(&str, [[f64; BANDS]; 2]); 3] = [
+    ("lfa", [[-27.2, -17.1, -10.1, -5.6, -4.1, -7.0, -17.4, -30.5], [-30.7, -18.1, -10.7, -6.8, -5.6, -4.1, -15.1, -27.7]]),
+    ("murcielago", [[-32.8, -18.5, -8.6, -3.8, -5.2, -9.6, -16.5, -27.0], [-25.8, -15.3, -8.7, -5.2, -5.8, -7.4, -11.2, -20.3]]),
+    ("aventador", [[-24.0, -11.5, -8.5, -6.0, -7.6, -7.5, -13.0, -21.0], [-24.6, -10.6, -8.8, -7.4, -7.8, -7.2, -11.7, -20.4]]),
+];
 /// an octave is raised by this much at most: where a car has nothing, there would
 /// be only the gas's hiss to bring up; lowered by twelve
 const RAISE: [f64; BANDS] = [6.0, 8.0, 8.0, 8.0, 8.0, 8.0, 6.0, 4.0];
 const LOWER: f64 = 12.0;
+/// The same for an engine that howls.  What it has in the two lowest octaves is the
+/// crank's own shake: brought up, that is a hum beside the note.
+const RAISE_HOWL: [f64; BANDS] = [1.0, 1.0, 4.0, 8.0, 8.0, 8.0, 8.0, 6.0];
 /// what a bell an octave wide does one and two octaves away, re its centre
 const SPILL: [f64; 2] = [0.19, 0.037];
+
+/// What a car's sound is brought to, and how much of the curve it is given on the
+/// way there.
+#[derive(Clone, Copy, Debug)]
+pub struct Desk {
+    curve: f64,
+    want: [[f64; BANDS]; 2],
+    raise: [f64; BANDS],
+}
+
+impl Desk {
+    pub fn new(cfg: &Cfg, rig: &Rig) -> Desk {
+        let per_turn = if rig.kind == Kind::Rotary { rig.ports as f64 } else { 0.5 * rig.n as f64 };
+        let hz = |share: f64| per_turn * share * cfg.redline_rpm.max(1.0) / 60.0;
+        let u = ((hz(0.88) / HOWLS.0).log2() / (HOWLS.1 / HOWLS.0).log2()).clamp(0.0, 1.0);
+        // (a turbine in the way takes the edge off: half as much one of them)
+        let howls = u * u * (3.0 - 2.0 * u) * if cfg.is_turbo() { 0.5 } else { 1.0 };
+        if let Some((_, want)) = KNOWN.iter().find(|(k, _)| *k == cfg.heard_like) {
+            // (the older voice's Aventador is full below)
+            let raise = if cfg.heard_like == "aventador" { RAISE } else { RAISE_HOWL };
+            return Desk { curve: 0.0, want: *want, raise };
+        }
+        let want = std::array::from_fn(|v| {
+            // the three speeds of the silent run, each alike
+            let mut e = [0.0; BANDS];
+            for share in crate::master::LISTEN {
+                let one: [f64; BANDS] = CENTRE.map(|f| {
+                    let x = (((f / hz(share)).log2() + 4.0) * 2.0).clamp(0.0, 17.999);
+                    let (i, u) = (x as usize, x.fract());
+                    10f64.powf((HOWL[v][i] + (HOWL[v][i + 1] - HOWL[v][i]) * u) / 10.0)
+                });
+                let all: f64 = one.iter().sum();
+                (0..BANDS).for_each(|i| e[i] += one[i] / all / 3.0);
+            }
+            let pitch = e.map(|e| 10.0 * e.log10());
+            let mix: [f64; BANDS] = std::array::from_fn(|i| LIKED[v][i] + (pitch[i] - LIKED[v][i]) * howls);
+            // (half of each in decibels is a little less than a whole)
+            let sum = |d: &[f64; BANDS]| 10.0 * d.iter().map(|d| 10f64.powf(d / 10.0)).sum::<f64>().log10();
+            let lost = sum(&mix) - sum(&LIKED[v]) * (1.0 - howls) - sum(&pitch) * howls;
+            mix.map(|d| d - lost)
+        });
+        let raise = std::array::from_fn(|i| RAISE[i] + (RAISE_HOWL[i] - RAISE[i]) * howls);
+        Desk { curve: 1.0 - howls, want, raise }
+    }
+    fn wants(&self, view: View) -> &[f64; BANDS] {
+        &self.want[(view == View::Cabin) as usize]
+    }
+}
+
+impl Default for Desk {
+    /// any ordinary car
+    fn default() -> Desk {
+        Desk { curve: 1.0, want: LIKED, raise: RAISE }
+    }
+}
 
 /// One filter for `N` channels at a time (laid out so that they run abreast).
 #[derive(Clone, Copy)]
@@ -87,6 +174,8 @@ impl<const N: usize> Row<N> {
 pub struct Tone<const N: usize> {
     sr: f64,
     own: Balance,
+    /// how much of the curve there is at 1
+    curve: f64,
     /// what is wanted, and what is there: amounts per view
     goal: [f64; 3],
     now: [f64; 3],
@@ -101,10 +190,11 @@ pub struct Tone<const N: usize> {
 }
 
 impl<const N: usize> Tone<N> {
-    pub fn new(own: Balance, sr: f64) -> Tone<N> {
+    pub fn new(desk: &Desk, own: Balance, sr: f64) -> Tone<N> {
         let mut t = Tone {
             sr,
             own,
+            curve: desk.curve,
             goal: [0.0; 3],
             now: [0.0; 3],
             glide: 1.0 - (-(STEP as f64) / (0.06 * sr)).exp(),
@@ -134,7 +224,7 @@ impl<const N: usize> Tone<N> {
         let w = a + b;
         // between two places the corners glide on a log scale, the gains add up
         let at = |i: usize| if w < 1e-9 { OUTSIDE[i] } else { ((OUTSIDE[i].ln() * a + CABIN[i].ln() * b) / w).exp() };
-        let db = |i: usize| OUTSIDE[i] * a + CABIN[i] * b;
+        let db = |i: usize| (OUTSIDE[i] * a + CABIN[i] * b) * self.curve;
         let hp = (OFF_HZ.ln() + (at(0) / OFF_HZ).ln() * w.min(1.0)).exp();
         self.f[0].set(Biquad::highpass(hp, std::f64::consts::FRAC_1_SQRT_2, self.sr));
         self.f[1].set(Biquad::shelf(at(1), db(2), at(3), false, self.sr));
@@ -212,10 +302,10 @@ impl Shares {
     }
 }
 
-/// What brings a car with these shares to the balance that is liked there.
-pub fn balance(shares: [f64; BANDS], view: View) -> [f64; BANDS] {
-    let liked = LIKED[(view == View::Cabin) as usize];
-    let want: [f64; BANDS] = std::array::from_fn(|i| (liked[i] - 10.0 * shares[i].max(1e-12).log10()).clamp(-LOWER, RAISE[i]));
+/// What brings a car with these shares to the balance that is wanted there.
+pub fn balance(desk: &Desk, shares: [f64; BANDS], view: View) -> [f64; BANDS] {
+    let liked = desk.wants(view);
+    let want: [f64; BANDS] = std::array::from_fn(|i| (liked[i] - 10.0 * shares[i].max(1e-12).log10()).clamp(-LOWER, desk.raise[i]));
     // neighbouring bells spill into each other: take that off beforehand
     let mut g = want;
     for _ in 0..6 {
@@ -231,6 +321,7 @@ pub fn balance(shares: [f64; BANDS], view: View) -> [f64; BANDS] {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use v2_base::testkit;
 
     const NONE: Balance = [[0.0; BANDS]; 3];
 
@@ -248,7 +339,7 @@ mod tests {
     #[test]
     fn nothing_at_nought_and_the_measured_curve_at_one() {
         for sr in [32_000.0, 48_000.0, 96_000.0] {
-            let mut t = Tone::<2>::new(NONE, sr);
+            let mut t = Tone::<2>::new(&Desk::default(), NONE, sr);
             t.aim(0.0, View::Chase);
             for i in 0..5000 {
                 let x = [(i as f32 * 0.1).sin(), (i as f32 * 0.07).cos()];
@@ -260,7 +351,7 @@ mod tests {
                 (View::Chase, 1000.0, -10.0), (View::Chase, 2540.0, 4.0), (View::Chase, 5000.0, 11.0),
                 (View::Cabin, 80.0, 9.0), (View::Cabin, 400.0, -11.0), (View::Cabin, 800.0, -7.0), (View::Cabin, 2540.0, 10.0),
             ] {
-                let mut t = Tone::<2>::new(NONE, sr);
+                let mut t = Tone::<2>::new(&Desk::default(), NONE, sr);
                 t.aim(1.0, view);
                 let y = level(&mut t, f, sr);
                 assert!((y - want).abs() < 4.0, "{f} Hz at {sr}: {y:.1}, measured {want}");
@@ -271,7 +362,7 @@ mod tests {
     #[test]
     fn turning_it_is_not_heard_as_a_click() {
         let sr = 48_000.0;
-        let mut t = Tone::<2>::new(NONE, sr);
+        let mut t = Tone::<2>::new(&Desk::default(), NONE, sr);
         t.aim(0.0, View::Chase);
         let (mut last, mut most) = (0.0f32, 0.0f32);
         for i in 0..96_000 {
@@ -291,6 +382,7 @@ mod tests {
         // noise of three colours, 5-9 dB from what is liked: a boomy car, a dull one and
         // a shrill one
         let sr = 48_000.0;
+        let desk = Desk::default();
         for view in [View::Chase, View::Cabin] {
             for (low, high) in [(9.0, -9.0), (4.0, -14.0), (15.0, -6.0)] {
                 let noise = |i: usize| ((i as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ 0x5DEE_CE66D).wrapping_mul(0xBF58_476D_1CE4_E5B9) as i64 as f64 / i64::MAX as f64;
@@ -301,13 +393,13 @@ mod tests {
                         s.run(t.run([x; 2]), i > 20_000);
                     }
                 };
-                let mut plain = Tone::new(NONE, sr);
+                let mut plain = Tone::new(&desk, NONE, sr);
                 plain.aim(1.0, view);
                 let mut s = Shares::new(sr);
                 play(&mut plain, &mut s);
                 let mut own = NONE;
-                own[view as usize] = balance(s.read(), view);
-                let mut t = Tone::new(own, sr);
+                own[view as usize] = balance(&desk, s.read(), view);
+                let mut t = Tone::new(&desk, own, sr);
                 t.aim(1.0, view);
                 let mut after = Shares::new(sr);
                 play(&mut t, &mut after);
@@ -319,6 +411,75 @@ mod tests {
                 // (not all the way: the white noise's top is beyond what may be lowered)
                 assert!(off(&after) < 0.55 * off(&s), "{:.1}", off(&after));
             }
+        }
+    }
+
+    fn desk_of(c: &Cfg) -> Desk {
+        Desk::new(c, &Rig::new(c))
+    }
+
+    #[test]
+    fn an_engine_that_howls_is_balanced_by_its_pitch() {
+        let fleet = testkit::fleet();
+        let car = |key: &str| Cfg::from_fleet(&fleet, key).unwrap();
+        // ordinary cars: the curve, and the shares the older voice has
+        for key in ["2", "a3", "8", "c7", "2jzst", "pete"] {
+            let d = desk_of(&car(key));
+            assert_eq!((d.curve, d.want, d.raise), (1.0, LIKED, RAISE), "{key}");
+        }
+        // twelve cylinders at 8200: nothing of it, no boom put in, and a middle that
+        // stands out as recorded
+        for key in ["enzo", "mf1", "7", "917"] {
+            let d = desk_of(&car(key));
+            println!("{key}: {:.1?}", d.want);
+            assert_eq!(d.curve, 0.0, "{key}");
+            for (w, l) in d.want.iter().zip(LIKED) {
+                assert!(w[1] < l[1] - 6.0 && w[4] > l[4] + 3.0, "{key} {w:.1?}");
+            }
+            assert!(d.raise[0] < 1.5 && d.raise[1] < 1.5, "{key}: a hum out of nothing");
+        }
+        // a V8 at 9000 between the two
+        let d = desk_of(&car("4"));
+        assert!(d.curve > 0.1 && d.curve < 0.5, "{}", d.curve);
+        // every one of them is a whole
+        for key in fleet.keys() {
+            for w in desk_of(&car(key)).want {
+                let all = 10.0 * w.iter().map(|d| 10f64.powf(d / 10.0)).sum::<f64>().log10();
+                assert!(all.abs() < 1.0, "{key}: {all:.2} dB in all");
+            }
+        }
+    }
+
+    #[test]
+    fn no_two_nearly_equal_engines_are_treated_differently() {
+        // a limit somewhere, and a car just past it, is how a Murcielago came to growl
+        let mut c = Cfg::from_fleet(&testkit::fleet(), "enzo").unwrap();
+        let mut last: Option<Desk> = None;
+        for rpm in (2500..12_000).step_by(25) {
+            c.redline_rpm = rpm as f64;
+            let d = desk_of(&c);
+            if let Some(l) = last {
+                let step = d.want.iter().flatten().zip(l.want.iter().flatten()).map(|(a, b)| (a - b).abs()).fold(0.0, f64::max);
+                assert!(step < 0.6 && (d.curve - l.curve).abs() < 0.04, "{rpm}: {step:.2} dB, {:.3}", d.curve - l.curve);
+            }
+            last = Some(d);
+        }
+    }
+
+    #[test]
+    fn cars_held_against_a_recording_of_their_own() {
+        let fleet = testkit::fleet();
+        for (key, like) in [("5", "lfa"), ("lfax", "lfa"), ("6", "murcielago"), ("aven", "aventador")] {
+            let c = Cfg::from_fleet(&fleet, key).unwrap();
+            assert_eq!(c.heard_like, like);
+            let d = desk_of(&c);
+            let known = KNOWN.iter().find(|k| k.0 == like).unwrap().1;
+            assert_eq!((d.curve, d.want), (0.0, known), "{key}");
+        }
+        // and nobody names one there is not
+        for key in fleet.keys() {
+            let c = Cfg::from_fleet(&fleet, key).unwrap();
+            assert!(c.heard_like.is_empty() || KNOWN.iter().any(|k| k.0 == c.heard_like), "{key}: {}", c.heard_like);
         }
     }
 }
