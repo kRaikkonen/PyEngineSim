@@ -25,7 +25,7 @@ import threading
 
 import numpy as np
 
-ABI = 2
+ABI = 4
 VIEWS = {"chase": 0, "cabin": 1, "cockpit": 1, "bay": 2}
 LAYERS = ("exhaust", "intake", "metal", "boost")
 FADE = 0.25                             # s, from the classic voice and back
@@ -88,6 +88,7 @@ def _load():
                 ("v2_set_place", None, [h, i]),
                 ("v2_scope", i, [h, h, i]),
                 ("v2_set_layer_gain", None, [h, i, f]),
+                ("v2_set_tone", None, [h, f]),
                 ("v2_set_volume", None, [h, f]),
                 ("v2_set_open", None, [h, i]),
                 ("v2_reset", None, [h]),

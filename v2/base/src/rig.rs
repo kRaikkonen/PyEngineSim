@@ -273,6 +273,9 @@ impl Rig {
                 side(-0.5, -2.2, 0.33, back, all.clone()),
                 side(0.5, -2.2, 0.33, back, all.clone()),
             ],
+            // both banks into one silencer, and out of the middle of it: several
+            // pipes side by side there are one mouth to a listener
+            Body::Car if dual && c.bank_joint == "box" => vec![side(0.0, -2.2, 0.42, back, all.clone())],
             Body::Car if dual => vec![
                 side(-0.5, -2.2, 0.33, back, vec![0]),
                 side(0.5, -2.2, 0.33, back, vec![1]),
@@ -286,17 +289,11 @@ impl Rig {
             Some(d) => {
                 // two pipes of a two-bank engine: each bank its own, the pipe
                 // that starts further left for the left one
-                let own = d.paths.len() == 2 && collectors.len() == 2;
-                let swap = own && d.paths[0].curve[0][0] > d.paths[1].curve[0][0];
-                d.paths
-                    .iter()
+                let own = d.paths.len() == 2 && collectors.len() == 2 && !d.one;
+                d.mouths()
+                    .into_iter()
                     .enumerate()
-                    .map(|(k, p)| Tip {
-                        pos: p.point(p.length()),
-                        radius: d.tip.radius,
-                        collectors: if own { vec![k ^ swap as usize] } else { all.clone() },
-                        dir: p.dir,
-                    })
+                    .map(|(k, (pos, dir, radius))| Tip { pos, radius, collectors: if own { vec![d.banks()[k]] } else { all.clone() }, dir })
                     .collect()
             }
         };

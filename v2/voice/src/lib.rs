@@ -19,6 +19,7 @@ pub mod scene;
 pub mod shape;
 pub mod shell;
 pub mod tail;
+pub mod tone;
 pub mod track;
 pub mod wav;
 
@@ -107,8 +108,27 @@ impl Voice {
         // levels are the car's as it was built: a louder exhaust is a louder one
         let mut stock = cfg.clone();
         stock.exhaust_design = None;
-        let cal = Calibration::run(&stock, &Rig::new(&stock), sr);
-        Voice::with(cfg, rig, Some(cal), sr)
+        let cal = Calibration::run(&stock, &Rig::new(&stock), sr, None);
+        let now = cfg.exhaust_design.is_some().then(|| Calibration::run(cfg, &rig, sr, Some(&cal.own)));
+        let mut v = Voice::with(cfg, rig, Some(cal), sr);
+        if let Some(now) = now {
+            v.compare(&now);
+        }
+        v
+    }
+    /// This car is not as it was built, and `now` is its own silent run: see
+    /// `master`.  Returns how much louder it is played from where one listens, dB.
+    pub fn compare(&mut self, now: &Calibration) -> f64 {
+        let Some(was) = &self.calibration else { return 0.0 };
+        self.master.compare(was, now);
+        was.louder(now, (self.master.amount >= 0.5) as usize, self.listener.view() as usize)
+    }
+    /// How much the sound is balanced like a record: 0 not at all .. 1 (see
+    /// `tone`).
+    pub fn set_tone(&mut self, amount: f32) {
+        if amount.is_finite() {
+            self.master.amount = amount.clamp(0.0, 1.5);
+        }
     }
     /// With the result of an earlier silent run (it hardly depends on the rate).
     pub fn calibrated(cfg: &Cfg, cal: Calibration, sr: f64) -> Voice {

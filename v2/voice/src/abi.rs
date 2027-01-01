@@ -8,7 +8,7 @@
 //!
 //! Create, destroy: not while a render call of the same voice is running.
 
-use crate::master::Calibration;
+use crate::master::{Calibration, ROW};
 use crate::scene::LAYERS;
 use crate::{Voice, VIEWS};
 use std::cell::{RefCell, UnsafeCell};
@@ -18,7 +18,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
 use v2_base::{Cfg, Drive};
 
 /// Bump when a signature or `V2Status` changes.
-pub const ABI: c_int = 2;
+pub const ABI: c_int = 4;
 
 pub struct V2Voice {
     voice: UnsafeCell<Voice>,
@@ -28,6 +28,7 @@ pub struct V2Voice {
     view: AtomicU32,
     place: AtomicU32,
     layer: [AtomicU32; LAYERS],
+    tone: AtomicU32,
     volume: AtomicU32,
     open: AtomicBool,
     reset: AtomicBool,
@@ -54,7 +55,7 @@ pub struct V2Status {
     pub afterfire: c_float,
     pub throttle: c_float,
     pub exhaust_valve: c_float,
-    /// playback gain, dB (1 Pa -> full scale), and the learned trim in it
+    /// playback gain, dB (1 Pa -> full scale), and what the limiter takes off now
     pub gain_db: c_float,
     pub trim_db: c_float,
     /// level of the last block, dB re 20 uPa, as at the ear before playback
@@ -135,19 +136,71 @@ pub unsafe extern "C" fn v2_create(json: *const c_char, sample_rate: c_float) ->
     unsafe { create(json, sample_rate, None) }
 }
 
-/// As `v2_create`, but with the 28 numbers an earlier silent run gave (probe
-/// --calibration): ready at once, and without threads.
+/// As `v2_create`, but with the 76 numbers an earlier silent run gave (probe
+/// --calibration, `v2_calibrate`): ready at once, and without threads.
 ///
 /// # Safety
-/// `json` must be a valid, NUL-terminated string, `row` 28 doubles.
+/// `json` must be a valid, NUL-terminated string, `row` 76 doubles.
 #[no_mangle]
 pub unsafe extern "C" fn v2_create_calibrated(json: *const c_char, sample_rate: c_float, row: *const f64) -> *mut V2Voice {
-    let cal = (!row.is_null()).then(|| unsafe { std::slice::from_raw_parts(row, 28) }).and_then(Calibration::from_row);
+    let cal = (!row.is_null()).then(|| unsafe { std::slice::from_raw_parts(row, ROW) }).and_then(Calibration::from_row);
     if cal.is_none() {
-        complain("calibration: 28 numbers wanted");
+        complain("calibration: 76 numbers wanted");
         return std::ptr::null_mut();
     }
     unsafe { create(json, sample_rate, cal) }
+}
+
+/// Runs a car silently and writes the 76 numbers of its loudness and balance.
+/// `like`: null, or the row of the car as it was built, for one that was worked on:
+/// then it is measured as it will be played, with that one's balance.  Takes one to
+/// three seconds of work.  0, or -1 on failure.
+///
+/// # Safety
+/// `json` must be a valid, NUL-terminated string, `row` hold 76 doubles, `like` be
+/// null or 76 doubles.
+#[no_mangle]
+pub unsafe extern "C" fn v2_calibrate(json: *const c_char, sample_rate: c_float, like: *const f64, row: *mut f64) -> c_int {
+    guard(-1, || {
+        if json.is_null() || row.is_null() || !(20_000.0..=100_000.0).contains(&sample_rate) {
+            complain("calibrate: a cfg, a rate and room for 76 numbers wanted");
+            return -1;
+        }
+        let cfg = match unsafe { CStr::from_ptr(json) }.to_str().map_err(|e| e.to_string()).and_then(Cfg::parse) {
+            Ok(c) => c,
+            Err(e) => {
+                complain(format!("cfg: {e}"));
+                return -1;
+            }
+        };
+        let like = (!like.is_null()).then(|| unsafe { std::slice::from_raw_parts(like, ROW) }).and_then(Calibration::from_row);
+        let r = Calibration::run(&cfg, &v2_base::Rig::new(&cfg), sample_rate as f64, like.as_ref().map(|c| &c.own)).row();
+        unsafe { std::ptr::copy_nonoverlapping(r.as_ptr(), row, ROW) };
+        0
+    })
+}
+
+/// The voice was made with the calibration of the car as built, and plays one
+/// that was worked on: `row` is that one's own.  From now on half of every dB it
+/// gained or lost is heard.  Returns by how much it is played louder (dB).  Call
+/// it on the thread that renders, between two blocks.
+///
+/// # Safety
+/// `v` must be a live voice, `row` 76 doubles.
+#[no_mangle]
+pub unsafe extern "C" fn v2_compare(v: *mut V2Voice, row: *const f64) -> c_float {
+    let (Some(h), false) = (unsafe { v.as_ref() }, row.is_null()) else { return 0.0 };
+    if h.dead.load(Relaxed) {
+        return 0.0;
+    }
+    guard(0.0, || match Calibration::from_row(unsafe { std::slice::from_raw_parts(row, ROW) }) {
+        Some(c) => {
+            let voice = unsafe { &mut *h.voice.get() };
+            voice.set_tone(get(&h.tone));
+            voice.compare(&c) as f32
+        }
+        None => 0.0,
+    })
 }
 
 /// Room for a caller who has no memory of his own to share (a web page).
@@ -197,6 +250,7 @@ unsafe fn create(json: *const c_char, sample_rate: c_float, cal: Option<Calibrat
             view: zero(),
             place: AtomicU32::new(crate::place::DEFAULT as u32),
             layer: std::array::from_fn(|_| zero()),
+            tone: zero(),
             volume: AtomicU32::new(1.0f32.to_bits()),
             open: AtomicBool::new(true),
             reset: AtomicBool::new(false),
@@ -273,6 +327,18 @@ pub unsafe extern "C" fn v2_set_layer_gain(v: *mut V2Voice, layer: c_int, db: c_
     }
 }
 
+/// How much the sound is balanced like a record: 0 (a new voice) the pressure at
+/// the ear as it is, 1 the older voice's balance.  Any time; glides.
+///
+/// # Safety
+/// `v` must be a live voice.
+#[no_mangle]
+pub unsafe extern "C" fn v2_set_tone(v: *mut V2Voice, amount: c_float) {
+    if let Some(v) = unsafe { v.as_ref() } {
+        put(&v.tone, amount);
+    }
+}
+
 /// Linear playback volume, 1 = as designed.
 ///
 /// # Safety
@@ -341,6 +407,7 @@ unsafe fn block(v: *mut V2Voice, out: *mut c_float, frames: c_int, parts: bool) 
         for (l, a) in h.layer.iter().enumerate() {
             voice.set_layer_gain(l, get(a));
         }
+        voice.set_tone(get(&h.tone));
         voice.set_volume(get(&h.volume));
         if parts {
             voice.render_parts(out);

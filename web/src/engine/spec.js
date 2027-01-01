@@ -14,7 +14,7 @@ export function spec(key, c) {
   const kind = c.is_rotary ? 'rotary' : c.is_radial ? 'radial' : 'piston';
   const deg = [...new Set(cy.map((k) => k.bank_angle_deg))].sort((a, b) => a - b);
   const s = { key, c, kind, n, B, S, R, r: S / 2, deg, diesel: c.injection === 'diesel', turbo: c.induction === 'turbo', blower: c.induction === 'roots' || c.induction === 'centrifugal' ? c.induction : '' };
-  s.pro = c.gearbox_type === 'aircraft' ? 'air' : c.vehicle_mass > 6000 ? 'truck' : c.open_cockpit ? 'formula' : 'car';
+  s.pro = c.gearbox_type === 'aircraft' ? 'air' : c.vehicle_mass > 5000 ? 'truck' : c.open_cockpit ? 'formula' : 'car';
   s.air = AIRCOOLED(key); s.belt = BELT(key); s.gears = GEARS(key); s.dry = DRY(key);
   s.train = c.valvetrain === 'ohv' ? 'ohv' : c.valvetrain === 'sohc' || SOHC(key) ? 'sohc' : 'dohc';
   s.finger = s.train === 'dohc' && FINGER(key);

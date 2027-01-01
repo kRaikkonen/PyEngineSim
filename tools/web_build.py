@@ -18,6 +18,7 @@ sys.path.insert(0, ROOT)
 WEB, DIST, V2 = (os.path.join(ROOT, p) for p in ("web", os.path.join("web", "dist"), "v2"))
 CARGO = shutil.which("cargo") or os.path.expanduser("~/.cargo/bin/cargo")
 POINTS = 25
+TARGET = os.path.join(V2, os.environ.get("V2_TARGET", "target"))  # another one leaves running tools alone
 BRANDS = ["Aston Martin", "Alfa Romeo", "Formula Drift", "Hot Wheels", "RJ Anderson", "Mercedes-Benz", "Mercedes-AMG", "Hoonigan", "Supermarine"]
 
 
@@ -46,24 +47,24 @@ def layout(c):
     return (f"VR{n}",) * 2 if a[-1] - a[0] < 20 else (f"V{n}",) * 2
 
 
-def calibration(key):
-    exe = os.path.join(V2, "target", "release", "probe" + (".exe" if os.name == "nt" else ""))
-    return key, json.loads(subprocess.run([exe, key, "--calibration"], capture_output=True, text=True, check=True).stdout)
+def probe(key):
+    exe = os.path.join(TARGET, "release", "probe" + (".exe" if os.name == "nt" else ""))
+    return key, [json.loads(subprocess.run([exe, key, what], capture_output=True, text=True, check=True).stdout) for what in ("--calibration", "--pipes")]
 
 
 def wasm():
     env = dict(os.environ, RUSTFLAGS="-C target-feature=+simd128 --remap-path-prefix " + os.path.expanduser("~") + "=.", CARGO_PROFILE_RELEASE_DEBUG="0",
                CARGO_PROFILE_RELEASE_STRIP="symbols", CARGO_PROFILE_RELEASE_LTO="fat", CARGO_PROFILE_RELEASE_CODEGEN_UNITS="1", CARGO_PROFILE_RELEASE_PANIC="abort")
-    subprocess.run([CARGO, "build", "--release", "-q"], cwd=V2, check=True)
-    subprocess.run([CARGO, "build", "--release", "-q", "--target", "wasm32-unknown-unknown", "-p", "v2-voice", "--lib", "--target-dir", "target/web"], cwd=V2, env=env, check=True)
-    shutil.copy(os.path.join(V2, "target", "web", "wasm32-unknown-unknown", "release", "v2_voice.wasm"), os.path.join(DIST, "data", "voice.wasm"))
+    subprocess.run([CARGO, "build", "--release", "-q", "--target-dir", TARGET], cwd=V2, check=True)
+    subprocess.run([CARGO, "build", "--release", "-q", "--target", "wasm32-unknown-unknown", "-p", "v2-voice", "--lib", "--target-dir", os.path.join(TARGET, "web")], cwd=V2, env=env, check=True)
+    shutil.copy(os.path.join(TARGET, "web", "wasm32-unknown-unknown", "release", "v2_voice.wasm"), os.path.join(DIST, "data", "voice.wasm"))
 
 
 def cars():
     with open(os.path.join(ROOT, "docs", "presets.json"), encoding="utf-8") as f:
         fleet = json.load(f)
     with ThreadPoolExecutor(6) as t:
-        cal = dict(t.map(calibration, fleet))
+        probed = dict(t.map(probe, fleet))
     with ProcessPoolExecutor(12) as p:
         nm = dict(p.map(curve, fleet, chunksize=4))
     out = {}
@@ -75,8 +76,9 @@ def cars():
         litres = c["_derived"]["total_displacement_L"]
         fed = {"na": ("自然吸气", "NA"), "turbo": ("涡轮", "turbo"), "twincharged": ("双增压", "twincharged")}.get(c["induction"], ("机械增压", "supercharged"))
         cfg = {a: b for a, b in c.items() if b is not None and a != "_derived"}
+        cal, cfg["_pipe"] = probed[k]
         cfg["_derived"] = {"total_displacement_L": litres}
-        out[k] = {"name": name, "brand": brand, "model": model, "cfg": cfg, "cal": cal[k], "nm": nm[k],
+        out[k] = {"name": name, "brand": brand, "model": model, "cfg": cfg, "cal": cal, "nm": nm[k],
                   "spec": [f"{zh} · {litres:.1f} 升 · {fed[0]} · {c['redline_rpm']:.0f} 转红线", f"{en} · {litres:.1f} l · {fed[1]} · {c['redline_rpm']:.0f} rpm"]}
     with open(os.path.join(DIST, "data", "cars.json"), "w", encoding="utf-8") as f:
         json.dump(out, f, ensure_ascii=False, separators=(",", ":"))

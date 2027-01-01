@@ -46,7 +46,8 @@ fn a_voice_from_birth_to_death() {
         assert_eq!(v2_status(v, &mut s), 0);
         assert!((s.rpm - 4000.0).abs() < 450.0, "{s:?}");
         assert_eq!(s.faults, 0.0);
-        assert_eq!(s.mouths, 2.0);
+        // its four pipes stand together in the middle of the tail
+        assert_eq!(s.mouths, 1.0);
         v2_reset(v);
         assert_eq!(v2_render(v, out.as_mut_ptr(), 480), 480);
         v2_set_open(v, 0);
@@ -79,7 +80,7 @@ fn bad_calls_are_answered_not_obeyed() {
 fn a_kept_calibration_gives_the_same_voice() {
     use v2_voice::master::Calibration;
     let c = v2_base::Cfg::from_fleet(&testkit::fleet(), "ek9").unwrap();
-    let row = Calibration::run(&c, &v2_base::Rig::new(&c), 48_000.0).row();
+    let row = Calibration::run(&c, &v2_base::Rig::new(&c), 48_000.0, None).row();
     unsafe {
         let play = |v: *mut V2Voice| {
             assert!(!v.is_null(), "{:?}", CStr::from_ptr(v2_last_error()));

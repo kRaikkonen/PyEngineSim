@@ -7,7 +7,11 @@
 //!       on the body (N), and the flow and pressures along the exhaust.  --before: the pedal while settling (1, then --pedal 0
 //!       = a lift out of full load)
 //!   probe <car> --calibration
-//!       the 28 numbers of the silent run, for v2_create_calibrated
+//!       the 76 numbers of the silent run, for v2_create_calibrated
+//!   probe <car> --pipes
+//!       what its exhaust is made of, for the web page to draw and to rebuild:
+//!       bore (mm) of one pipe for all the gas and of each of two, the boxes'
+//!       kinds and litres (all pipes together), whether a flap leads past the last
 //!   probe <car> --gains 900,3000,5000
 //!       the playback gain (dB, 1 Pa re full scale) at those speeds, per place
 
@@ -56,13 +60,19 @@ fn run() -> Result<(), String> {
 
     if a.iter().any(|x| x == "--calibration") {
         // for the web page, which has no threads to do it with
-        let r: Vec<String> = Calibration::run(&c, &rig, sr).row().iter().map(|x| format!("{x:.4}")).collect();
+        let r: Vec<String> = Calibration::run(&c, &rig, sr, None).row().iter().map(|x| format!("{x:.4}")).collect();
         writeln!(out, "[{}]", r.join(",")).map_err(|e| e.to_string())?;
+        return Ok(());
+    }
+    if a.iter().any(|x| x == "--pipes") {
+        let s = v2_gas::sizes::Stock::new(&c);
+        let b: Vec<String> = s.boxes.iter().map(|(k, v)| format!("[\"{}\",{:.2}]", if *k == v2_gas::sizes::BoxKind::Packed { "perforated" } else { "chambered" }, 1e3 * v)).collect();
+        writeln!(out, "{{\"bore\":[{:.1},{:.1}],\"boxes\":[{}],\"valve\":{}}}", 2e3 * s.radius[0], 2e3 * s.radius[1], b.join(","), s.valve).map_err(|e| e.to_string())?;
         return Ok(());
     }
     if let Some(list) = text("--gains") {
         let t = std::time::Instant::now();
-        let cal = Calibration::run(&c, &rig, sr);
+        let cal = Calibration::run(&c, &rig, sr, None);
         let took = t.elapsed().as_secs_f64();
         let rows: Vec<String> = list
             .split(',')

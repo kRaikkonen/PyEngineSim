@@ -36,6 +36,8 @@ pub struct DesignTip {
     pub hole: f64,
     pub porosity: f64,
     pub slash: bool,
+    /// a closed sleeve goes round the holes: they lead into the gap, not out
+    pub sleeve: bool,
 }
 
 /// One pipe, measured along its curve.
@@ -61,6 +63,12 @@ pub struct Design {
     pub boxes: Vec<DesignBox>,
     pub tip: DesignTip,
     pub cat: bool,
+    /// a flap opens a way past the last silencer
+    pub valve: bool,
+    /// two pipes are joined crosswise here, as a share of the way
+    pub x: Option<f64>,
+    /// two pipes end in one and the same last silencer, and in one mouth behind it
+    pub one: bool,
 }
 
 pub const MAX_BOXES: usize = 4;
@@ -143,7 +151,7 @@ impl Design {
             return Err("an object wanted".into());
         }
         for k in j.keys() {
-            if !["paths", "radius_m", "wall_mm", "material", "boxes", "tip", "cat"].contains(&k) {
+            if !["paths", "radius_m", "wall_mm", "material", "boxes", "tip", "cat", "valve", "x", "one"].contains(&k) {
                 return Err(format!("unknown field '{k}'"));
             }
         }
@@ -247,8 +255,47 @@ impl Design {
             hole: 1e-3 * num(t, "hole_mm", 8.0, 0.5, 30.0).map_err(of)?,
             porosity: num(t, "porosity", 0.25, 0.01, 0.80).map_err(of)?,
             slash: flag(t, "slash", false).map_err(of)?,
+            sleeve: flag(t, "sleeve", false).map_err(of)?,
         };
-        Ok(Design { paths, radius, wall, material, boxes, tip, cat: flag(j, "cat", cat)? })
+        // what takes two pipes means nothing to one
+        let two = paths.len() == 2;
+        let x = num(j, "x", -1.0, 0.0, 1.0)?;
+        Ok(Design { radius, wall, material, tip, cat: flag(j, "cat", cat)?, valve: flag(j, "valve", false)? && !boxes.is_empty(), x: (two && x >= 0.0).then_some(x), one: flag(j, "one", false)? && two, paths, boxes })
+    }
+
+    /// Where the gas comes out, which way, and how wide the mouth is.  Two pipes in
+    /// one silencer come out side by side in the middle of its back: one mouth to
+    /// a listener, as large as both.
+    pub fn mouths(&self) -> Vec<(P3, P3, f64)> {
+        let each = || self.paths.iter().map(|p| (p.point(p.length()), p.dir));
+        if !self.one {
+            return each().map(|(at, dir)| (at, dir, self.tip.radius)).collect();
+        }
+        let (mut at, mut dir) = ([0.0; 3], [0.0; 3]);
+        for (a, d) in each() {
+            for i in 0..3 {
+                at[i] += 0.5 * a[i];
+                dir[i] += d[i];
+            }
+        }
+        let len = dir.iter().map(|x| x * x).sum::<f64>().sqrt();
+        // (pipes that point at each other come out at the back)
+        let dir = if len > 0.2 { dir.map(|x| x / len) } else { [0.0, -1.0, 0.0] };
+        vec![(at, dir, self.tip.radius * 2f64.sqrt())]
+    }
+
+    /// Bank (0 left, 1 right) whose gas each of two pipes takes: the one that starts
+    /// further left the left one's.
+    pub fn banks(&self) -> [usize; 2] {
+        let right_first = self.paths.len() == 2 && self.paths[0].curve[0][0] > self.paths[1].curve[0][0];
+        [right_first as usize, !right_first as usize]
+    }
+
+    /// Way box `i` takes up along its pipe (m).  One that two pipes share lies
+    /// across the car.
+    pub fn along(&self, i: usize) -> f64 {
+        let b = &self.boxes[i];
+        if self.one && i + 1 == self.boxes.len() { b.length.min(b.diameter) } else { b.length }
     }
 
     /// Where the boxes sit on a free way from `from` to `to` (m): (start, end)
@@ -258,9 +305,9 @@ impl Design {
         const GAP: f64 = 0.04;
         let n = self.boxes.len() as f64;
         let room = (to - from - GAP * (n + 1.0)).max(0.0);
-        let all: f64 = self.boxes.iter().map(|b| b.length).sum();
+        let all: f64 = (0..self.boxes.len()).map(|i| self.along(i)).sum();
         let k = (room / all.max(1e-9)).min(1.0);
-        let len: Vec<f64> = self.boxes.iter().map(|b| b.length * k).collect();
+        let len: Vec<f64> = (0..self.boxes.len()).map(|i| self.along(i) * k).collect();
         let whole = self.paths[path].length();
         let mut out: Vec<(f64, f64)> = Vec::new();
         let mut free = from + GAP;
@@ -319,10 +366,27 @@ mod tests {
             (format!(r#"{{{p},"boxes":[{{"kind":"chambered","at":0.5,"length_m":-1}}]}}"#), "length_m"),
             (format!(r#"{{{p},"tip":{{"porosity":7}}}}"#), "porosity"),
             (format!(r#"{{{p},"colour":1}}"#), "colour"),
+            (format!(r#"{{{p},"valve":1}}"#), "valve"),
+            (format!(r#"{{{p},"x":2}}"#), "x = 2"),
+            (format!(r#"{{{p},"one":"yes"}}"#), "one"),
         ] {
             let e = read(&bad).err().unwrap_or_else(|| panic!("accepted {bad}"));
             assert!(e.contains(word), "{bad}: {e}");
         }
+    }
+
+    #[test]
+    fn what_takes_two_pipes() {
+        let (l, r) = ("[[-0.3,0,0.2],[-0.3,-2,0.2],[-0.1,-2.2,0.4]]", "[[0.3,0,0.2],[0.3,-2,0.2],[0.1,-2.2,0.4]]");
+        let one = read(&format!(r#"{{"paths":[{l}],"x":0.4,"one":true,"valve":true}}"#)).unwrap();
+        // ... nor does a valve without a box to lead past
+        assert!(one.x.is_none() && !one.one && !one.valve && one.mouths().len() == 1);
+        let two = read(&format!(r#"{{"paths":[{l},{r}],"x":0.4}}"#)).unwrap();
+        assert!(two.x == Some(0.4) && two.mouths().len() == 2);
+        let both = read(&format!(r#"{{"paths":[{l},{r}],"one":true,"tip":{{"radius_m":0.04}}}}"#)).unwrap().mouths();
+        let (at, dir, wide) = both[0];
+        assert!(both.len() == 1 && at[0].abs() < 1e-9 && (at[1] + 2.2).abs() < 1e-9 && dir[0].abs() < 1e-9 && dir[1] < 0.0, "{both:?}");
+        assert!((wide / 0.04).powi(2) - 2.0 < 1e-9);
     }
 
     #[test]

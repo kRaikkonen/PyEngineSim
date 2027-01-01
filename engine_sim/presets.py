@@ -3651,6 +3651,31 @@ _AS_BUILT = {
     # 2 x 76 mm into one of 89-90, sold as direct replacements of the factory's
     # with its second catalysts [S] cobbtuning.com, amsperformance.com,
     # en.trust-power.com (R35 front and centre pipe).
+    # One rear silencer takes both banks and lets them out in the middle.  Two
+    # banks an engine apart cancel their odd multiples there: a recorded
+    # Aventador has order 9 at -20 under order 6 (drawn with a pipe a side it
+    # stood level with it: a nasal organ), and every third octave from 125 Hz to
+    # 4 kHz comes within 4 dB once the banks meet.
+    # 6, aven: "the OEM rear muffler", one piece of 41 kg with a valved way past
+    # it; four pipes side by side in the middle [S] supersprint.com,
+    # eurospares.co.uk (Tubi for Aventador).
+    # 4: one main silencer, a flap per bank past it [S] owners on
+    # ferrarichat.com/forum/threads/458-bypass-valve.309877.
+    # lfax, 5: a main silencer behind the two small ones [S] Lexus press kit 2009.
+    # diablo, countach, enzo, lafe, mf1, zonda, hura: one transverse box or a
+    # bundle of pipes in the middle [D] from pictures; not settled.
+    "6": dict(bank_joint="box"),
+    "aven": dict(bank_joint="box"),
+    "4": dict(bank_joint="box"),
+    "lfax": dict(bank_joint="box"),
+    "5": dict(bank_joint="box"),
+    "diablo": dict(bank_joint="box"),
+    "countach": dict(bank_joint="box"),
+    "enzo": dict(bank_joint="box"),
+    "lafe": dict(bank_joint="box"),
+    "mf1": dict(bank_joint="box"),
+    "zonda": dict(bank_joint="box"),
+    "hura": dict(bank_joint="box"),
     "r35": dict(real_power_kw=419.0, bank_joint="y"),
 }
 # Honda transverse engines famously spin the "wrong" way (CCW from the pulley).

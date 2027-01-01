@@ -4,6 +4,7 @@ import { engine } from './build.js';
 
 const HOUSING = new Set(['block', 'crankcase', 'head', 'valvecover', 'pan', 'ports', 'housing', 'endplate', 'airbox', 'muffler', 'cat', 'gpf', 'dpf', 'tank', 'timingcover', 'heatshield', 'shroud', 'nose', 'gearcase', 'barrel']);
 const FINE = new Set([...HOUSING, 'radiator', 'intercooler', 'heatercore', 'airfilter']);
+const OWN = new Set(['block', 'crankcase', 'barrel', 'housing', 'endplate', 'head', 'valvecover', 'pan', 'crank', 'eshaft', 'exhaustmanifold', 'intakemanifold', 'turbine', 'turbohousing', 'compressor', 'chra', 'impeller', 'supercharger', 'rotors', 'throttle', 'trumpet', 'carb', 'timingcover', 'liner', 'piston', 'alternator', 'accomp', 'pspump', 'waterpump', 'serpbelt']);
 const ease = (t) => (t <= 0 ? 0 : t >= 1 ? 1 : t * t * t * (t * (6 * t - 15) + 10));
 
 function studio(r) {
@@ -41,8 +42,8 @@ export class EngineView {
     this.r = new T.WebGLRenderer({ canvas, antialias: true, alpha: true, powerPreference: 'high-performance' }); this.r.toneMapping = T.ACESFilmicToneMapping; this.r.toneMappingExposure = 1.05;
     this.scene = new T.Scene(); this.scene.environment = studio(this.r); this.scene.environmentIntensity = 1.25;
     const sun = new T.DirectionalLight(0xffffff, 1.7); sun.position.set(-2, 4, 3); this.scene.add(sun); const rim = new T.DirectionalLight(0xdfe8ff, 0.9); rim.position.set(3, 1.5, -4); this.scene.add(rim);
-    this.cam = new T.PerspectiveCamera(26, 1, 0.01, 60); this.yaw = -0.62; this.pitch = 0.3; this.zoom = 1; this.open = 0; this.goal = 0; this.deg = 0; this.heat = 0.1; this.see = true; this.sel = null; this.inset = [0, 0, 0, 0]; this.look = v3(); this.size = 0.5; this.burstT = -1; this.extra = new T.Group(); this.scene.add(this.extra);
-    this.still = matchMedia('(prefers-reduced-motion: reduce)');
+    this.cam = new T.PerspectiveCamera(26, 1, 0.01, 60); this.yaw = innerWidth < 560 && innerHeight > innerWidth ? -0.95 : -0.62; this.pitch = 0.3; this.zoom = 1; this.open = 0; this.goal = 0; this.deg = 0; this.heat = 0.1; this.see = true; this.sel = null; this.inset = [0, 0, 0, 0]; this.look = v3(); this.size = 0.5; this.burstT = -1; this.extra = new T.Group(); this.scene.add(this.extra);
+    this.still = matchMedia('(prefers-reduced-motion: reduce)'); this.tier = 0; this.mean = 1 / 60; this.since = -2; this.owed = 0; this.spare = 0;
     this.hand();
   }
   hand() {
@@ -69,12 +70,18 @@ export class EngineView {
     this.glass = ghost(dark ? 0xffffff : 0x20242a, dark ? 1 : 0.85); this.dim = ghost(dark ? 0xffffff : 0x20242a, dark ? 0.28 : 0.3);
     const lifts = kit.nodes.map((n) => n.lift.length()), far = Math.max(...lifts, 1e-6); kit.nodes.forEach((n, i) => { n.rank = lifts[i] / far; });
     this.tick({ dt: 0, rpm: 0, thr: 0, load: 0, fire: false, shaft: 0, starter: 0, boost: 0 });
-    const core = (n) => this.around || !kit.far?.has(n.id), full = new T.Box3(), shut = new T.Box3(), b = new T.Box3(); this.pose(0); kit.root.updateMatrixWorld(true);
-    for (const n of kit.nodes) { if (!core(n)) continue; b.makeEmpty(); n.g.traverse((o) => { if (!o.geometry) return; if (o.isInstancedMesh) o.computeBoundingBox(); else o.geometry.computeBoundingBox(); b.union((o.isInstancedMesh ? o.boundingBox : o.geometry.boundingBox).clone().applyMatrix4(o.matrixWorld)); }); if (b.isEmpty()) continue; shut.union(b); full.union(b.clone().translate(n.lift.clone().applyQuaternion(n.g.parent.quaternion))); }
-    this.fit = [shut, full.union(shut)].map((q) => ({ c: q.getCenter(v3()), h: q.getSize(v3()).multiplyScalar(0.5) })); this.skin();
+    // what has to fit in the picture: the corners of the box round every part, closed and taken apart.
+    // 0 and 1: the engine and what hangs on it; 2: the engine itself, for a narrow picture; 3 and 4: with all that stands round it
+    const sets = [[], [], [], [], []], all = [], own = new T.Box3(), q = v3(), lift = v3(); this.pose(0); kit.root.updateMatrixWorld(true);
+    for (const n of kit.nodes) { const b = new T.Box3(); n.g.traverse((o) => { if (!o.geometry) return; if (o.isInstancedMesh) o.computeBoundingBox(); else o.geometry.computeBoundingBox(); b.union((o.isInstancedMesh ? o.boundingBox : o.geometry.boundingBox).clone().applyMatrix4(o.matrixWorld)); }); if (b.isEmpty()) continue; all.push([n, b]); if (OWN.has(n.id)) own.union(b); } own.expandByScalar(0.03);
+    for (const [n, b] of all) {
+      const far = kit.far?.has(n.id), near = !far && own.containsPoint(b.getCenter(q)); lift.copy(n.lift).applyQuaternion(n.g.parent.quaternion);
+      for (let i = 0; i < 8; i++) { q.set(i & 1 ? b.max.x : b.min.x, i & 2 ? b.max.y : b.min.y, i & 4 ? b.max.z : b.min.z); const at = [q.x, q.y, q.z], off = [q.x + lift.x, q.y + lift.y, q.z + lift.z]; sets[3].push(...at); sets[4].push(...at, ...off); if (!far) { sets[0].push(...at); sets[1].push(...at, ...off); } if (near) { own.clampPoint(q, q); sets[2].push(q.x, q.y, q.z); } }
+    }
+    if (!sets[2].length) sets[2] = sets[0]; this.fit = sets.map((p) => { const b = new T.Box3().setFromArray(p); return { p, c: b.getCenter(v3()), h: b.getSize(v3()).multiplyScalar(0.5) }; }); this.skin();
   }
   /** take it apart and put it together again */
-  burst() { if (!this.still.matches) this.burstT = 0; }
+  burst(turn = this.still.matches ? 0 : 1.26) { const [yaw, pitch] = this.best(); this.yaw = yaw + turn; this.pitch = pitch; this.zoom = 1; this.burstT = turn ? 0 : -1; } // (it turns by as much while it comes together; 0: only the view)
   pose(o) { for (const n of this.kit.nodes) { const t = ease(clamp(o * 1.9 - 0.9 * (1 - n.rank), 0, 1)); n.g.position.copy(n.lift).multiplyScalar(t); } }
   /** is this part chosen? (a choice is a list of part names) */
   has(id) { return !!this.sel?.includes(id); }
@@ -94,25 +101,52 @@ export class EngineView {
     this.kit.root.traverse(each); this.extra.traverse(each);
   }
   tick(s) { const q = { ...s, deg: this.deg, open: this.open, heat: this.heat }; for (const f of this.kit.ticks) f(q); }
+  /** the pen: phosphor, and amber for a part that was picked */
+  tint(u, sel) { u.dim.value = sel ? 0.22 : 0.34; if (sel) u.ink.value.setRGB(1, 0.69, 0.18); else u.ink.value.setRGB(0.42, 0.95, 0.83); }
+  /** the three directions of a camera that looks from there: to the right, up, back */
+  way(yaw, pitch) { const cy = Math.cos(yaw), sy = Math.sin(yaw), cp = Math.cos(pitch), sp = Math.sin(pitch), dir = v3(sy * cp, sp, cy * cp), right = v3(cy, 0, -sy); return [right, dir.clone().cross(right), dir]; }
+  /** the nearest place from which no corner is cut off: [to the right, up, back] from the middle c */
+  from(p, c, [right, up, dir], tx, ty) {
+    let a = -1e9, b = -1e9, t = -1e9, d = -1e9;
+    for (let i = 0; i < p.length; i += 3) { const X = p[i] - c.x, Y = p[i + 1] - c.y, Z = p[i + 2] - c.z, r = (X * right.x + Z * right.z) / tx, u = (X * up.x + Y * up.y + Z * up.z) / ty, n = X * dir.x + Y * dir.y + Z * dir.z; if (n + r > a) a = n + r; if (n - r > b) b = n - r; if (n + u > t) t = n + u; if (n - u > d) d = n - u; }
+    return [(a - b) / 2 * tx, (t - d) / 2 * ty, Math.max(a + b, t + d) / 2];
+  }
+  free(w, h) { const [il, it, ir, ib] = this.inset, fw = Math.max(60, w - il - ir), fh = Math.max(60, h - it - ib), tan = Math.tan(this.cam.fov * Math.PI / 360); return [tan * fw / h, tan * fh / h, this.around ? 3 : fw < 560 && fw < 1.5 * fh ? 2 : 0]; }
+  /** the side this engine looks biggest from: three quarters in a wide picture, more from the front where it is narrow */
+  best() {
+    const w = this.el.clientWidth || 800, h = this.el.clientHeight || 500, [tx, ty, set] = this.free(w, h), { p, c } = this.fit[set]; let least = 1e9, out = [-0.62, 0.3]; if (tx > 1.35 * ty) return out;
+    for (const yaw of [-0.7, -0.8, -0.9, -1, -1.1, -1.2]) for (const pitch of [0.3, 0.38, 0.46]) { const d = this.from(p, c, this.way(yaw, pitch), tx, ty)[2] * (1 + 0.25 * Math.abs(yaw + 0.9) + 0.3 * (pitch - 0.3)); if (d < least) { least = d; out = [yaw, pitch]; } } return out;
+  }
+  /** stand where what is to be seen just fills the free part of the picture */
+  aim(w, h, dt) {
+    const e = ease(this.open), [il, it, ir, ib] = this.inset, [tx, ty, set] = this.free(w, h), way = this.way(this.yaw, this.pitch), shut = this.fit[set], wide = this.fit[this.around ? 4 : 1], c = v3(); let g;
+    if (this.target) { const { c: m, h: q } = this.target, p = []; c.copy(m); for (let i = 0; i < 8; i++) p.push(m.x + (i & 1 ? q.x : -q.x), m.y + (i & 2 ? q.y : -q.y), m.z + (i & 4 ? q.z : -q.z)); g = this.from(p, c, way, tx, ty); }
+    else { c.copy(shut.c).lerp(wide.c, e); g = e < 1 ? this.from(shut.p, c, way, tx, ty) : [0, 0, 0]; if (e > 0) { const o = this.from(wide.p, c, way, tx, ty); g = g.map((v, i) => v + (o[i] - v) * e); } }
+    const k = this.first === undefined ? 1 : Math.min(1, dt * 5); this.first = 1; this.look.lerp(c, k); this.at ??= [0, 0, 0]; g.forEach((v, i) => { this.at[i] += (v - this.at[i]) * k; }); this.size = this.at[2];
+    const D = this.size * this.zoom, look = this.look.clone().addScaledVector(way[0], this.at[0]).addScaledVector(way[1], this.at[1]); this.cam.position.copy(look).addScaledVector(way[2], D); this.cam.up.set(0, 1, 0); this.cam.lookAt(look); this.cam.aspect = w / h; this.cam.near = Math.max(0.005, D * 0.05); this.cam.far = D * 12 + 10;
+    this.cam.setViewOffset(w, h, (ir - il) / 2, (ib - it) / 2, w, h); this.cam.updateProjectionMatrix();
+  }
+  /** Time since the last picture that was drawn, or 0: leave this one out.  Where the pictures come too slowly they get coarser, then fewer; and fewer at once where the sound needs the power. */
+  pace(dt, busy) {
+    this.mean += (dt - this.mean) * Math.min(1, dt / 1.2); this.since += dt; this.owed += dt;
+    if (this.since > 2.5 && this.mean > 0.0235 && this.tier < 3) { this.tier++; this.since = 0; this.mean = 1 / 60; }
+    if (busy > 0.72) this.spare = 20; else if (this.spare > 0) this.spare -= dt;
+    if ((this.tier > 2 || this.spare > 0) && this.owed < 0.0305) return 0; const t = this.owed; this.owed = 0; return t;
+  }
   /** the area of the canvas not covered by controls: left, top, right, bottom in px */
   frame(inset) { this.inset = inset; }
   draw(dt, s) {
-    const el = this.el, w = el.clientWidth, h = el.clientHeight; if (!w || !h || !this.kit) return;
-    const pr = Math.min(devicePixelRatio || 1, 2); if (this.w !== w || this.h !== h || this.pr !== pr) { this.w = w; this.h = h; this.pr = pr; this.r.setPixelRatio(pr); this.r.setSize(w, h, false); }
-    const shown = this.still.matches ? 0 : s.rpm; // as fast as the real one this.deg = (this.deg + shown * 6 * dt) % 1440;
+    const el = this.el, w = el.clientWidth, h = el.clientHeight; if (!w || !h || !this.kit) return; dt = this.pace(dt, s.busy || 0); if (!dt) return;
+    const pr = Math.min(devicePixelRatio || 1, [2, 1.6, 1.3, 1.3][this.tier]); if (this.w !== w || this.h !== h || this.pr !== pr) { this.w = w; this.h = h; this.pr = pr; this.r.setPixelRatio(pr); this.r.setSize(w, h, false); }
+    // the engine turns as fast as the real one, also where the phone asks for less motion: that only spares the taking apart
+    const shown = s.rpm; this.deg = (this.deg + shown * 6 * dt) % 1440;
     this.heat += (0.05 + 0.95 * s.load * Math.min(1, s.rpm / this.cfg.redline_rpm * 1.3) - this.heat) * Math.min(1, dt * 0.7);
     if (this.burstT >= 0) { this.burstT += dt; const t = this.burstT; this.show = t < 1.5 ? t / 1.5 : t < 2.9 ? 1 : 1 - (t - 2.9) / 1.6; if (t > 4.5) { this.burstT = -1; this.show = this.goal; } else this.yaw -= dt * 0.28; this.open = clamp(Math.max(this.show, this.goal), 0, 1); }
     else this.open += clamp(this.goal - this.open, -dt / 1.2, dt / 1.2);
     this.pose(this.open); if (this.litFor > 0 && (this.litFor -= dt) <= 0) this.skin(); if (this.sel && this.open !== this.seen) { this.seen = this.open; this.near(); } this.tick({ ...s, dt, shown }); if ((this.see && this.open < 0.45) + '|' + this.sel !== this.was) this.skin();
     const hot = this.kit.mat.hot; hot.emissiveIntensity = Math.max(0, this.heat - 0.32) ** 1.6 * 2.6; hot.emissive.setHSL(0.02 + 0.05 * this.heat, 1, 0.5);
-    // frame what is to be seen in the free part of the picture
-    const e = ease(this.open), f = this.target || { c: this.fit[0].c.clone().lerp(this.fit[1].c, e), h: this.fit[0].h.clone().lerp(this.fit[1].h, e) }, [il, it, ir, ib] = this.inset, fw = Math.max(60, w - il - ir), fh = Math.max(60, h - it - ib);
-    const cy = Math.cos(this.yaw), sy = Math.sin(this.yaw), cp = Math.cos(this.pitch), sp = Math.sin(this.pitch), dir = v3(sy * cp, sp, cy * cp), right = v3(cy, 0, -sy), up = dir.clone().cross(right);
-    const span = (v) => Math.abs(v.x) * f.h.x + Math.abs(v.y) * f.h.y + Math.abs(v.z) * f.h.z, tan = Math.tan(this.cam.fov * Math.PI / 360), need = Math.max(span(up) / (tan * fh / h), span(right) / (tan * fw / h)) * 1.02 + span(dir) * 0.2;
-    const k = this.first === undefined ? 1 : Math.min(1, dt * 5); this.first = 1; this.size += (need - this.size) * k; this.look.lerp(f.c, k);
-    const D = this.size * this.zoom; this.cam.position.copy(this.look).addScaledVector(dir, D); this.cam.up.set(0, 1, 0); this.cam.lookAt(this.look); this.cam.aspect = w / h; this.cam.near = Math.max(0.005, D * 0.05); this.cam.far = D * 12 + 10;
-    this.cam.setViewOffset(w, h, (ir - il) / 2, (ib - it) / 2, w, h); this.cam.updateProjectionMatrix();
-    if (this.lines) { this.pen ??= new Lines(this.r); const s = this.sel, housing = this.open < 0.45; if (this.overlay) this.overlay.visible = false; this.pen.q.material.uniforms.dim.value = s ? 0.22 : 0.34; this.pen.draw(this.scene, this.cam, [this.kit.root, this.extra], (o) => (s ? this.has(o.userData.id) : !(housing && FINE.has(o.userData.id))), w * pr, h * pr); if (this.overlay?.children.length) { const o = this.overlay, a = this.kit.root, b = this.extra, v = b.visible; o.visible = true; a.visible = b.visible = false; this.r.autoClear = false; this.r.render(this.scene, this.cam); this.r.autoClear = true; a.visible = true; b.visible = v; } } else this.r.render(this.scene, this.cam);
+    this.aim(w, h, dt);
+    if (this.lines) { this.pen ??= new Lines(this.r); const s = this.sel, housing = this.open < 0.45; if (this.overlay) this.overlay.visible = false; this.tint(this.pen.q.material.uniforms, s); this.pen.draw(this.scene, this.cam, [this.kit.root, this.extra], (o) => (s ? this.has(o.userData.id) : !(housing && FINE.has(o.userData.id))), w * pr, h * pr); if (this.overlay?.children.length) { const o = this.overlay, a = this.kit.root, b = this.extra, v = b.visible; o.visible = true; a.visible = b.visible = false; this.r.autoClear = false; this.r.render(this.scene, this.cam); this.r.autoClear = true; a.visible = true; b.visible = v; } } else this.r.render(this.scene, this.cam);
   }
 }
 void TAU; void lathe; void box;

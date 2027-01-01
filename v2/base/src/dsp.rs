@@ -89,6 +89,20 @@ impl Biquad {
         let (c, al) = Self::rbj(f, q, sr);
         Self::norm([(1.0 + c) / 2.0, -1.0 - c, (1.0 + c) / 2.0], 1.0 + al, -2.0 * c, 1.0 - al)
     }
+    /// `db` at the centre, nothing far from it
+    pub fn bell(f: f64, db: f64, q: f64, sr: f64) -> Biquad {
+        let (c, al) = Self::rbj(f, q, sr);
+        let a = 10f64.powf(db / 40.0);
+        Self::norm([1.0 + al * a, -2.0 * c, 1.0 - al * a], 1.0 + al / a, -2.0 * c, 1.0 - al / a)
+    }
+    /// `db` below the corner, or above it (`high`)
+    pub fn shelf(f: f64, db: f64, q: f64, high: bool, sr: f64) -> Biquad {
+        let (c, al) = Self::rbj(f, q, sr);
+        let a = 10f64.powf(db / 40.0);
+        let (s, k) = (2.0 * a.sqrt() * al, if high { -1.0 } else { 1.0 });
+        let (p, m) = (a + 1.0, k * (a - 1.0));
+        Self::norm([a * (p - m * c + s), k * 2.0 * a * (k * m - k * p * c), a * (p - m * c - s)], p + m * c + s, -2.0 * k * (k * m + k * p * c), p + m * c - s)
+    }
     /// unity gain at the centre
     pub fn bandpass(f: f64, q: f64, sr: f64) -> Biquad {
         let (c, al) = Self::rbj(f, q, sr);

@@ -24,7 +24,7 @@ export class Car {
     this.on = false; this.starting = 0;
     this.rpm = 0; this.v = 0; this.gear = 0; this.pedal = 0; this.clutch = 1; this.cut = false; this.limit = 0; this.holding = false;
     this.shift = null; this.next = null; this.rest = 0; this.boost = 0; this.eager = 0; this.over = 0; this.broken = false;
-    this.auto = true; this.events = []; this.coolant = 84; this.fan = false;
+    this.auto = true; this.neutral = false; this.events = []; this.coolant = 84; this.fan = false;
   }
   tell(what, more) { this.events.push([what, more]); }
   torqueAt(rpm) {
@@ -43,7 +43,9 @@ export class Car {
   }
   ratio(g) { return this.c.gear_ratios[g - 1] * this.c.final_drive; }
   rpmIn(g, v = this.v) { return v / this.c.wheel_radius * this.ratio(g) * 30 / PI; }
-  start() { if (!this.on) { this.on = true; this.starting = 1.6; this.broken = false; this.over = 0; } }
+  start() { if (!this.on) { this.on = true; this.starting = 1.6; this.broken = false; this.over = 0; this.neutral = false; } }
+  /** an automatic pulls away by itself once the gas is pressed, unless the lever was put in neutral */
+  pull(pedal) { if (this.auto && !this.prop && !this.gear && !this.neutral && pedal > 0.04) this.to(1); }
   stop() { this.on = false; this.starting = 0; this.cut = false; this.limit = 0; }
   to(g) {
     if (this.prop || !this.on || this.starting > 0 || g < 0 || g > this.gears || g === this.gear) return false;
@@ -56,7 +58,7 @@ export class Car {
         this.tell('over', Math.round(this.rpmIn(g)));
       }
     }
-    if (this.gear === 0 || g === 0) { this.gear = g; this.clutch = g ? 0.15 : 1; return true; }
+    if (this.gear === 0 || g === 0) { this.gear = g; this.neutral = !g; this.clutch = g ? 0.15 : 1; return true; }
     const up = g > this.gear; this.shift = { to: g, t: 0, from: this.rpm, up, long: up ? this.box.up : Math.max(this.box.down, (this.rpmIn(g) - this.rpm) / this.top * 0.45) }; this.tell(up ? 'up' : 'down', this.kind);
     return true;
   }

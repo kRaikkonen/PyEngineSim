@@ -197,8 +197,13 @@ impl Cfg {
     pub fn direct_injection(&self) -> bool {
         matches!(self.injection.as_str(), "direct" | "dual" | "piezo")
     }
-    /// A flap in the exhaust: a figure says so, or it is a modern sports car.
+    /// A flap in the exhaust: a figure says so, or it is a modern sports car.  In
+    /// an exhaust of the player's own there is one if he wants one.
     pub fn exhaust_flap(&self) -> bool {
+        self.exhaust_design.as_ref().map_or_else(|| self.stock_flap(), |d| d.valve)
+    }
+    /// ... in the one the car was built with.
+    pub fn stock_flap(&self) -> bool {
         self.muffler_valve_rpm > 0.0
             || (self.modern_ecu() && self.has_cat && self.exhaust_openness >= 0.55 && self.vehicle_mass < 2300.0
                 // small port-injected engines are from before they were common

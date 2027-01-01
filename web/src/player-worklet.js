@@ -1,6 +1,8 @@
 // Plays what the worker renders.  Keeps a short store and asks for more in time;
 // if it runs dry, the store grows, and shrinks again after a while without trouble.
-const BLOCK = 128, FIRST = 0.024, MOST = 0.16;
+//   page -> player   {port, first}   first = seconds to keep in store to begin with
+//   player -> worker number of frames wanted; worker -> player interleaved stereo, or 'new' (another car)
+const BLOCK = 128, MOST = 0.16;
 class Player extends AudioWorkletProcessor {
   constructor() {
     super();
@@ -8,13 +10,16 @@ class Player extends AudioWorkletProcessor {
     this.at = 0;
     this.have = 0;
     this.asked = 0;
-    this.target = FIRST * sampleRate; this.calm = 0; this.old = 0;
+    this.first = this.target = 0.024 * sampleRate; this.calm = 0; this.old = 0;
     this.gain = 0;
     this.dry = 0;
     this.last = [0, 0];
     this.port.onmessage = ({ data }) => {
+      if (data.first) this.first = this.target = data.first * sampleRate;
       this.source = data.port;
-      this.source.onmessage = (e) => { if (e.data === 'new') { this.old = 0; return; } this.store.push(e.data); this.have += BLOCK; this.asked -= BLOCK; };
+      // what comes without having been asked for does not count as an answer: or it
+      // would stay in the store, and every car change would make the sound later
+      this.source.onmessage = (e) => { if (e.data === 'new') { this.old = 0; return; } const n = e.data.length >> 1; this.store.push(e.data); this.have += n; this.asked = Math.max(0, this.asked - n); };
     };
   }
   process(_, [out]) {
@@ -36,15 +41,16 @@ class Player extends AudioWorkletProcessor {
       if (this.at >= b.length) { this.store.shift(); this.at = 0; }
     }
     this.old += n; this.calm += n;
-    if (this.calm > 12 * sampleRate && this.target > FIRST * sampleRate) { this.target = Math.max(this.target * 0.85, FIRST * sampleRate); this.calm = 6 * sampleRate; }
+    if (this.calm > 12 * sampleRate && this.target > this.first) { this.target = Math.max(this.target * 0.85, this.first); this.calm = 6 * sampleRate; }
     if (this.dry) {
       this.target = Math.min(this.target * 1.35, MOST * sampleRate); this.calm = 0;
       this.port.postMessage({ dry: this.dry, store: this.target / sampleRate });
+      this.source?.postMessage({ dry: this.dry });
       this.dry = 0;
     }
     if (this.source) {
-      const need = Math.ceil((this.target - this.have - this.asked) / BLOCK);
-      if (need > 0) { this.asked += need * BLOCK; this.source.postMessage(need); }
+      const need = this.target - this.have - this.asked;
+      if (need >= BLOCK / 2) { this.asked += need; this.source.postMessage(need); }
     }
     return true;
   }

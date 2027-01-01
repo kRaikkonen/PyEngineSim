@@ -6,40 +6,47 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="theme-color" content="#0a1110">
 <meta name="description" content="134 台车的发动机声音，在浏览器里由物理模型实时算出来。 134 engines, synthesised live from physics in your browser.">
 <title>PyEngineSim</title>
-<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%23c8102e'/%3E%3Cpath d='M8 7h16v9H8zM14 16h4v7h-4z' fill='%23fff'/%3E%3Ccircle cx='16' cy='25' r='4' fill='none' stroke='%23fff' stroke-width='2.5'/%3E%3C/svg%3E">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%230a1110'/%3E%3Cpath d='M4 25v-4h3v4zM9 25v-7h3v7zM14 25V14h3v11zM19 25V9h3v16z' fill='%2362f0d0'/%3E%3Cpath d='M24 25V7h4v18z' fill='%23ff5038'/%3E%3C/svg%3E">
 <link rel="stylesheet" href="style.css">
 </head>
-<body>
-<canvas id="engine" aria-label="发动机透视图"></canvas>
-<header>
-  <button id="car" aria-haspopup="dialog"><b id="name">…</b><span id="spec"></span></button>
-  <div id="views" role="group"></div>
-  <div id="tools" role="group"></div>
-</header>
-<canvas id="revs" aria-hidden="true"></canvas>
-<div id="show" role="group"></div>
-<aside id="panel" hidden></aside>
-<section id="left">
-  <div id="gear" aria-live="off">N</div>
-  <div id="speed"><b>0</b> km/h</div>
-  <div class="row"><button id="down">−</button><button id="up">+</button></div>
-  <button id="auto"></button>
-</section>
-<section id="mid">
-  <div id="lights"></div>
-  <p id="boost"></p>
-  <div class="row"><button id="key"></button><button id="demo"></button></div>
+<body data-form="tall" data-panel="">
+<main id="glass">
+  <header>
+    <button id="car" aria-haspopup="dialog"><b id="name" class="sr">…</b><span id="sign" aria-hidden="true"></span></button>
+    <span id="spec"></span>
+    <canvas id="revs" aria-hidden="true"></canvas>
+  </header>
+  <aside id="panel" hidden></aside>
+  <div id="stage">
+    <canvas id="engine" aria-label="发动机透视图"></canvas>
+    <div id="tell"><div id="lights"></div><p id="boost"></p></div>
+    <p id="hush" role="status" hidden></p>
+  </div>
+</main>
+<nav id="menu">
+  <div id="podL"><div id="tools" role="group"></div><button id="lang"></button></div>
+  <div id="podR">
+    <p class="cap"></p><div id="views" class="joined" role="group"></div>
+    <p class="cap"></p><div id="modes" class="joined" role="group"></div>
+    <div id="show" role="group"><button id="apart"></button><button id="round"></button></div>
+  </div>
+  <button id="shut"></button>
+</nav>
+<section id="deck">
+  <div id="read"><canvas id="digits" aria-hidden="true"></canvas><span id="gear" class="sr">N</span><span id="speed" class="sr"><b>0</b> km/h</span></div>
+  <button id="down">−</button><button id="up">+</button>
+  <button id="key"></button><button id="fold" aria-haspopup="true"><i></i></button>
+  <button id="demo"></button><button id="auto"></button>
   <p id="hint"></p>
-</section>
-<section id="pedals">
   <div id="brake" class="pedal" role="slider" aria-valuemin="0" aria-valuemax="100" tabindex="0"><i></i><span></span></div>
   <div id="gas" class="pedal" role="slider" aria-valuemin="0" aria-valuemax="100" tabindex="0"><i></i><span></span></div>
 </section>
 <dialog id="garage"><form method="dialog"><input id="find" type="search" autocomplete="off"><button></button></form><div id="list"></div></dialog>
-<dialog id="mixer"><form method="dialog"><h2></h2><button></button></form><div id="faders"></div><p id="mixnote"></p><button id="flat"></button><button id="lang"></button></dialog>
-<div id="loading"><b>PyEngineSim</b><i></i><span></span></div>
+<dialog id="mixer"><form method="dialog"><h2></h2><button></button></form><div id="faders"></div><button id="flat"></button></dialog>
+<div id="loading"><div id="title" aria-label="PyEngineSim"></div><i></i><span></span></div>
 <script type="module" src="app.js"></script>
 </body>
 </html>

@@ -1,4 +1,4 @@
-// Every car stands on its own paint.
+// Every car stands on its own paint: the housing round the glass is moulded in it.
 const BY = { a3: '#b3202c', rs3: '#2c8f3c', s1: '#eceae3', audiv8: '#c9cdd0', rs5: '#7a1f2b', 2: '#1b56b5', golfvr6: '#5b1f56', corradovr6: '#a3142a', borav5: '#16407a',
   ek9: '#f2f1ea', ep3: '#d8262c', fk8: '#f2f1ea', nsx: '#c4161c', 5: '#f3efe2', lfax: '#e8b417', ae86: '#f1f0ea', 9: '#c4161c', '2jzst': '#f26a1b', 7: '#d40f1a', f2007: '#c00d1e', sf25: '#b80a1c', r25: '#ffd200', mp44: '#f4f2ec',
   aven: '#f07a00', 6: '#e9c400', hura: '#7fb81e', diablo: '#5a2a86', countach: '#c8102e', 4: '#c8102e', 488: '#c8102e', pista: '#c8102e', enzo: '#c8102e', f40: '#c8102e', f355: '#c8102e', '250cal': '#8e1020', f50gt: '#f2c400', lafe: '#d9b300', fxxk: '#c8102e',
@@ -11,5 +11,5 @@ const BY = { a3: '#b3202c', rs3: '#2c8f3c', s1: '#eceae3', audiv8: '#c9cdd0', rs
 export function paint(key) {
   const c = BY[key] || '#c2452d', v = [1, 3, 5].map((i) => parseInt(c.slice(i, i + 2), 16));
   const l = v.map((x) => ((x /= 255) <= 0.04045 ? x / 12.92 : ((x + 0.055) / 1.055) ** 2.4)), y = 0.2126 * l[0] + 0.7152 * l[1] + 0.0722 * l[2];
-  return { color: c, dark: 1.05 / (y + 0.05) >= (y + 0.05) / 0.055 };
+  return { color: c, dark: 1.05 / (y + 0.05) >= (y + 0.05) / 0.05 }; // white or black on it: always 4.5 to 1 or better
 }

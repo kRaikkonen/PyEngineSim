@@ -62,6 +62,7 @@ fn run() -> Result<(), String> {
     let built = t0.elapsed().as_secs_f64();
     voice.set_view(view);
     voice.set_place(a.num("--place", voice.place() as f64)? as usize);
+    voice.set_tone(a.num("--tone", 0.0)? as f32);
 
     // where the car is at time t
     let (r1, pedal) = (a.num("--rpm", 3000.0)?, a.num("--pedal", 1.0)?);

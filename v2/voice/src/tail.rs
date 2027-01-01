@@ -170,8 +170,8 @@ mod tests {
     /// for 1 Pa at 1 m; printed by tools/v2_tail_fit.py), right ear.
     const SOLUTION: [(&str, usize, [f64; 11]); 3] = [
         ("a3", 0, [-1.1, -3.3, -2.5, -2.5, -5.3, -5.8, -5.8, -6.6, -9.2, -6.9, -6.2]),
-        ("aven", 0, [-1.2, -1.3, -5.6, -7.4, -4.4, -7.8, -6.1, -5.8, -7.9, -5.6, -7.3]),
-        ("aven", 1, [-1.1, -3.3, -2.5, -2.5, -5.3, -5.8, -5.8, -6.6, -9.2, -6.9, -6.2]),
+        ("audiv8", 0, [-1.2, -1.3, -5.6, -7.4, -4.4, -7.8, -6.1, -5.8, -7.9, -5.6, -7.3]),
+        ("audiv8", 1, [-1.1, -3.3, -2.5, -2.5, -5.3, -5.8, -5.8, -6.6, -9.2, -6.9, -6.2]),
     ];
 
     #[test]
@@ -182,7 +182,7 @@ mod tests {
                 let y = click(car, tip, sr);
                 // the ear favours its own side (scene.rs, width 0.45), which
                 // the solution's bare point does not: -1.1 dB for the far mouth
-                let x = if tip == 0 && car == "aven" { -0.9 } else { 0.1 };
+                let x = if tip == 0 && car == "audiv8" { -0.9 } else { 0.1 };
                 let own = 20.0 * (1.0 + 0.45 * x / (3.05f64.powi(2) + 1.17f64.powi(2) + x * x).sqrt()).log10();
                 let err: Vec<f64> = at.iter().zip(want).map(|(q, w)| third(&y, *q, sr) - own - w).collect();
                 let rms = (err.iter().map(|e| e * e).sum::<f64>() / err.len() as f64).sqrt();

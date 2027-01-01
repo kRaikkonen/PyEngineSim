@@ -40,6 +40,8 @@ pub struct Silencer {
 pub struct Sizes {
     /// air at rated power (kg/s, whole engine)
     pub rated: f64,
+    /// section of a main pipe: per kg/s of flow, and at least
+    pipe: [f64; 2],
     pub primary_area: f64,
     pub primary_radius: f64,
     /// length of each port's runner, valve to first merge (m)
@@ -89,6 +91,10 @@ pub struct Sizes {
 const MAIN_SPEED: f64 = 110.0;
 
 impl Sizes {
+    /// Section of a main pipe for this flow at rated power (m^2).
+    pub fn size(&self, flow: f64) -> f64 {
+        (flow * self.pipe[0]).max(self.pipe[1])
+    }
     pub fn new(c: &Cfg, rig: &Rig) -> Sizes {
         let pi = std::f64::consts::PI;
         let turbo = c.is_turbo();
@@ -229,7 +235,8 @@ impl Sizes {
         let joined = !rig.stubs && rig.tips.iter().any(|t| t.collectors.len() > 1) && collectors.len() > 1;
         // cfg radius well above any primary of this bore: it IS the main pipe
         let given = if c.exhaust_radius_m > 0.31 * bore { pi * c.exhaust_radius_m * c.exhaust_radius_m } else { 0.0 };
-        let size = |flow: f64| (flow / (rho * MAIN_SPEED)).max(given).max(1.15 * primary_area);
+        let least = given.max(1.15 * primary_area);
+        let size = |flow: f64| (flow / (rho * MAIN_SPEED)).max(least);
         let branch_area = size(rated / n_col);
         let main_area = if joined { size(rated) } else { branch_area };
 
@@ -295,6 +302,7 @@ impl Sizes {
         let bpp = 25.4e-3 / c.cat_cells_cpsi.clamp(100.0, 1200.0).sqrt();
         Sizes {
             rated,
+            pipe: [1.0 / (rho * MAIN_SPEED), least],
             primary_area,
             primary_radius: r1,
             primary,
@@ -382,15 +390,66 @@ fn silencer_volume(c: &Cfg, rig: &Rig, vd: f64, turbo: bool) -> f64 {
     } else if !c.has_cat {
         vd * 2.5 * (1.0 - o)
     } else if flaps(c, rig) {
-        vd * (2.5 * (1.0 - o) + 1.0)
+        vd * left_by_flap(o)
     } else {
-        (vd * (10.0 - 5.0 * o) * if turbo { 0.7 } else { 1.0 }).min(35e-3)
+        shells(vd, o, turbo)
     }
+}
+
+/// ... re the displacement, of a box with an open way past it
+fn left_by_flap(openness: f64) -> f64 {
+    2.5 * (1.0 - openness) + 1.0
+}
+
+/// ... of the shells, whatever is led past them
+fn shells(vd: f64, openness: f64, turbo: bool) -> f64 {
+    (vd * (10.0 - 5.0 * openness) * if turbo { 0.7 } else { 1.0 }).min(35e-3)
 }
 
 /// A flap in each bank's pipe.
 fn flaps(c: &Cfg, rig: &Rig) -> bool {
-    rig.banks == 2 && c.exhaust_flap()
+    rig.banks == 2 && c.stock_flap()
+}
+
+/// What a car's exhaust is made of, for whoever wants to draw it or to build
+/// another (`design.rs`, the web page).
+#[derive(Clone, Debug)]
+pub struct Stock {
+    /// radius of the pipe that takes all the gas, and of each of two that share it
+    pub radius: [f64; 2],
+    /// volume of each box along the pipe, all pipes together (m^3): the whole shell
+    pub boxes: Vec<(BoxKind, f64)>,
+    /// share of the last one that still works when a flap leads past it
+    pub past: f64,
+    /// ... and there is one
+    pub valve: bool,
+}
+
+impl Stock {
+    pub fn new(c: &Cfg) -> Stock {
+        let mut c = c.clone();
+        c.exhaust_design = None;
+        let rig = Rig::new(&c);
+        let s = Sizes::new(&c, &rig);
+        let vd = rig.swept_total() * if rig.kind == Kind::Rotary { 0.75 } else { 1.0 };
+        let systems = if s.joined { 1.0 } else { s.collectors.len() as f64 };
+        let o = c.exhaust_openness.clamp(0.0, 1.0);
+        let mut past = (vd * left_by_flap(o) / shells(vd, o, s.turbo)).min(1.0);
+        let valve = c.stock_flap() && !s.boxes.is_empty();
+        let mut boxes: Vec<(BoxKind, f64)> = s.boxes.iter().map(|b| (b.kind, b.volume * systems)).collect();
+        if valve {
+            // `boxes` are as large as what works of them.  (One row's flap opens a
+            // second tail pipe in the model, and the box counts whole; to whoever
+            // takes the flap away it is a larger one with a way past it, which
+            // sounds the same.)
+            if let Some(b) = boxes.last_mut() {
+                let works = b.1;
+                b.1 = (works / past).min(35e-3).max(works);
+                past = works / b.1;
+            }
+        }
+        Stock { radius: [s.rated, 0.5 * s.rated].map(|flow| (s.size(flow) / std::f64::consts::PI).sqrt()), boxes, past, valve }
+    }
 }
 
 /// The (first) cylinder behind a port.
