@@ -1,6 +1,7 @@
 //! What reaches the ear, from wherever it is.
 
 use crate::cabin::Cabin;
+use crate::place::Around;
 use crate::scene::{Ears, Scene, LAYERS};
 use crate::{View, VIEWS};
 use v2_base::{Body, Bus, Cfg, Rig};
@@ -17,6 +18,7 @@ pub struct Listener {
     chase: Scene,
     bay: Scene,
     seat: Seat,
+    around: Around,
     view: View,
     from: View,
     /// 1 = settled in `view`; below, still fading over from `from`
@@ -38,6 +40,7 @@ impl Listener {
             chase: Scene::new(cfg, rig, View::Chase, sr),
             bay: Scene::new(cfg, rig, View::Bay, sr),
             seat,
+            around: Around::new(cfg, rig, sr),
             view: View::Chase,
             from: View::Chase,
             fade: 1.0,
@@ -59,6 +62,17 @@ impl Listener {
         self.fade = if v == self.from && self.fade < 1.0 { 1.0 - self.fade } else { 0.0 };
         self.from = self.view;
         self.view = v;
+    }
+    /// 0 the open road, 1 a street, 2 a tunnel, 3 a car park: see place.rs.
+    pub fn set_place(&mut self, place: usize) {
+        self.around.go(place);
+    }
+    pub fn start_in(&mut self, place: usize) {
+        self.around.start(place);
+        self.chase.set_road(self.around.road());
+    }
+    pub fn place(&self) -> usize {
+        self.around.place()
     }
     pub fn view(&self) -> View {
         self.view
@@ -85,10 +99,11 @@ impl Listener {
 
     #[inline]
     fn hear(&mut self, v: View, bus: &Bus) -> Ears {
-        match (v, &mut self.seat) {
+        let here = (!self.around.idle()).then(|| self.around.hear(v));
+        let mut o = match (v, &mut self.seat) {
             (View::Chase, _) => self.chase.step(bus),
             (View::Bay, _) => self.bay.step(bus),
-            (View::Cabin, Seat::Shut(c)) => c.step(bus),
+            (View::Cabin, Seat::Shut(c)) => return c.step_in(bus, here),
             (View::Cabin, Seat::Hoop(s, b)) => {
                 let mut o = s.step(bus);
                 let m = b.struck(bus);
@@ -96,15 +111,34 @@ impl Listener {
                 o[crate::scene::METAL][1] += m[1];
                 o
             }
+        };
+        if let Some(h) = here {
+            for (a, b) in o.iter_mut().flatten().zip(h.iter().flatten()) {
+                *a += b;
+            }
+        }
+        o
+    }
+
+    /// The walls round the car, once a sample whoever listens.
+    #[inline]
+    fn surround(&mut self, bus: &Bus) {
+        if !self.around.idle() {
+            let bay = |v: View| (v == View::Bay) as u8 as f32;
+            self.around.step(bus, bay(self.from) + self.fade * (bay(self.view) - bay(self.from)));
+            self.chase.set_road(self.around.road());
         }
     }
 
     /// All three places at once (for measuring only).
     pub fn everywhere(&mut self, bus: &Bus) -> [Ears; 3] {
+        self.surround(bus);
         VIEWS.map(|v| self.hear(v, bus))
     }
     pub fn clear_all(&mut self) {
         VIEWS.iter().for_each(|v| self.clear(*v));
+        self.around.clear();
+        self.chase.set_road(self.around.road());
         self.fade = 1.0;
     }
 
@@ -118,6 +152,7 @@ impl Listener {
     /// As `step_layers`, with each place's own playback gain.
     #[inline]
     pub fn step_scaled(&mut self, bus: &Bus, gain: f32, gain_from: f32) -> Ears {
+        self.surround(bus);
         let mut o = self.hear(self.view, bus);
         if self.fade < 1.0 {
             self.fade = (self.fade + self.fade_step).min(1.0);

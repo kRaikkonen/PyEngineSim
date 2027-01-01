@@ -13,6 +13,9 @@ use v2_base::{BoostOut, Cfg, GasOut, Rig, P_ATM, T_AMB};
 
 use std::f64::consts::PI;
 
+#[path = "design.rs"]
+mod design;
+
 /// Exhaust gas at the port when nothing is known yet.
 const T_START: f64 = 400.0;
 
@@ -71,6 +74,8 @@ pub struct Exhaust {
     box_tap: Option<usize>,
     /// mouths of each tip
     pub tips: Vec<usize>,
+    /// holes of a perforated tip, per tip; empty = the car's own exhaust
+    leaks: Vec<design::Leaks>,
     /// gas in each manifold before its turbine: temperature now, and its
     /// flow-weighted mean
     slug: Vec<[f64; 2]>,
@@ -233,6 +238,10 @@ impl Builder<'_> {
         let shell = (volume / 1.6).powf(2.0 / 3.0).max(3.0 * area);
         let length = volume / shell;
         let tube = area * self.s.tube_ratio;
+        self.chambers(prev, shell, length, tube, Some(c), rated)
+    }
+    /// `side`: the cfg's Helmholtz chamber on the second one.
+    fn chambers(&mut self, prev: usize, shell: f64, length: f64, tube: f64, side: Option<&Cfg>, rated: f64) -> (usize, usize) {
         let c1 = self.pipe(prev, 0.42 * length, shell, 1.0, rated);
         self.way_in(Shape::oval(shell, 0.42 * length), b(prev), shell::INLET, c1);
         let t = self.pipe(c1, 0.55 * length, tube, 0.5, rated);
@@ -241,6 +250,7 @@ impl Builder<'_> {
         self.way_in(Shape::oval(shell, 0.58 * length), b(t), shell::TRANSFER, c2a);
         let c2b = self.line(0.29 * length, shell, Feed::Lines(vec![c2a]), rated);
         let j = self.net.junction(vec![b(c2a), a(c2b)], 0.0, c2a);
+        let Some(c) = side else { return (c2b, c1) };
         let v = c.muffler_volume_m3.max(3e-4);
         let neck = c.muffler_neck_area_m2.max(1e-4);
         let le = c.muffler_neck_len_m + 1.5 * (neck / PI).sqrt();
@@ -260,6 +270,31 @@ impl Builder<'_> {
             BoxKind::Chambered => self.chambered(prev, k.volume, area, c, rated),
         }
     }
+}
+
+/// Pa at 1 m per kg/s^2 of flow at T_REF
+const MONOPOLE: f64 = T_REF / (T_AMB * 4.0 * PI);
+
+/// Catalyst (and filter) of one collector behind line `l`, and `behind` metres of
+/// pipe of `area` after it.
+#[allow(clippy::too_many_arguments)]
+fn catalyst(bld: &mut Builder, mut l: usize, c: &Cfg, rig: &Rig, s: &Sizes, area: f64, behind: f64, rated_c: f64, n_col: usize) -> usize {
+    let vd = rig.swept_total() / n_col as f64 * if rig.kind == v2_base::Kind::Rotary { 0.75 } else { 1.0 };
+    let r = s.cat_channel_radius;
+    // cans hold 0.6-1.2 x the displacement they serve; the small
+    // end, for a small quiet engine goes through two of them
+    let volume = 0.7 * vd;
+    // laminar flow in square channels: dp = 28.4 mu u L / d^2
+    let mu = 3.9e-5;
+    let rho = P_ATM / (R_GAS * T_REF);
+    let open = 0.72 * volume / 0.13;
+    let r1 = 28.4 * mu * 0.13 / (4.0 * r * r * rho * open);
+    l = bld.brick(l, volume, 0.13, r, r1, if c.has_gpf { 0.08 } else { behind }, area, rated_c);
+    if c.has_gpf {
+        // wall-flow filter: ~4 kPa at rated flow when clean
+        l = bld.brick(l, volume, 0.15, r, 4000.0 / rated_c, behind, area, rated_c);
+    }
+    l
 }
 
 /// Throat of the turbine and the opening of an internal wastegate beside it.
@@ -317,6 +352,7 @@ impl Exhaust {
             pipe_tap: Vec::new(),
             box_tap: None,
             tips: Vec::new(),
+            leaks: Vec::new(),
             slug: vec![[0.0; 2]; n_col],
             slug_v: 1.0,
             tails: Vec::new(),
@@ -437,6 +473,12 @@ impl Exhaust {
             ends.push(after);
         }
 
+        if let Some(d) = &c.exhaust_design {
+            design::build(&mut x, &mut bld, c, rig, s, d, ends, sr);
+            x.net = bld.net;
+            return x;
+        }
+
         // --- behind the headers -----------------------------------------------
         bld.crest = 1.5e4;
         // devices take their length out of the run, pipes share the rest
@@ -461,22 +503,7 @@ impl Exhaust {
             l = bld.pipe(l, if s.cat { 0.35 * front } else { front }, s.branch_area, 0.1, rated_c);
             bld.rough = DRAWN;
             if s.cat {
-                let vd = rig.swept_total() / n_col as f64 * if rig.kind == v2_base::Kind::Rotary { 0.75 } else { 1.0 };
-                let r = s.cat_channel_radius;
-                // cans hold 0.6-1.2 x the displacement they serve; the small
-                // end, for a small quiet engine goes through two of them
-                let volume = 0.7 * vd;
-                // laminar flow in square channels: dp = 28.4 mu u L / d^2
-                let mu = 3.9e-5;
-                let rho = P_ATM / (R_GAS * T_REF);
-                let open = 0.72 * volume / 0.13;
-                let r1 = 28.4 * mu * 0.13 / (4.0 * r * r * rho * open);
-                let behind = 0.65 * front;
-                l = bld.brick(l, volume, 0.13, r, r1, if s.gpf { 0.08 } else { behind }, s.branch_area, rated_c);
-                if s.gpf {
-                    // wall-flow filter: ~4 kPa at rated flow when clean
-                    l = bld.brick(l, volume, 0.15, r, 4000.0 / rated_c, behind, s.branch_area, rated_c);
-                }
+                l = catalyst(&mut bld, l, c, rig, s, s.branch_area, 0.65 * front, rated_c, n_col);
             }
             if x.pipe_tap.len() < 4 {
                 x.pipe_tap.push(b(l));
@@ -732,6 +759,9 @@ impl Exhaust {
         for i in 0..self.tips.len().min(out.tip.len()) {
             out.tip[i] = self.sound(self.tips[i]) as f32;
         }
+        for (i, l) in self.leaks.iter_mut().enumerate() {
+            out.tip[i] += (l.sound(&self.net, 1.0 / self.dt) * MONOPOLE) as f32;
+        }
         out.screamer = self.screamer.map_or(0.0, |m| self.sound(m)) as f32;
         let mut hp = |i: usize, x: f64| {
             let s = &mut self.hp[i];
@@ -778,11 +808,21 @@ impl Exhaust {
         out.ac_silencer = (p - *s) as f32;
     }
 
+    /// Gas leaving all tail pipes now (kg/s).
+    pub fn blown(&self) -> f64 {
+        let real = |f: f64, line: usize| f * T_REF / self.net.lines[line].t.max(250.0);
+        let holes = |i: usize| self.leaks.get(i).map_or(0.0, |l| l.flow(&self.net));
+        self.tips.iter().enumerate().map(|(i, t)| {
+            let m = &self.net.mouths[*t];
+            real(m.m + holes(i), m.end / 2)
+        }).sum()
+    }
+
     /// Pressure at 1 m of a mouth (Pa): monopole of the volume it pushes out
     /// (flow at T_REF, in air of T_AMB), plus the jet it blows.
     #[inline(always)]
     fn sound(&self, m: usize) -> f64 {
-        self.net.mouth_out[m] * (T_REF / (T_AMB * 4.0 * PI)) + self.net.mouths[m].jet
+        self.net.mouth_out[m] * MONOPOLE + self.net.mouths[m].jet
     }
 
     /// Chemical energy waiting in the pipes (J), for the tests.

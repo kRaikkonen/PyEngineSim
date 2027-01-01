@@ -53,8 +53,14 @@ pub struct Cabin {
     echo_lp: [f32; LAYERS],
     echo_a: f32,
     echo_tap: [[Tap; 2]; 2],
+    /// the place outside, through glass and roof
+    place: [[Shape; 2]; LAYERS],
     at: usize,
 }
+
+/// Windows and roof that the sound of a place falls on from all round (m^2; some
+/// 2.5 of glass and 1.5 of roof, half of it in the way of any one direction).
+const GLASS: f64 = 2.0;
 
 /// A-weighted isolation of the body, outside the partition to the ear, dB.
 pub fn isolation(cfg: &Cfg, rig: &Rig) -> f64 {
@@ -142,6 +148,10 @@ impl Cabin {
         let holes = holes_for(isolation(cfg, rig), 11.0);
         let door = |feed: Feed, s: P3| -> (P3, f64, bool) {
             match feed {
+                // a mouth that was led to the side: the window above it
+                Feed::Tip(_) if cfg.exhaust_design.is_some() && rig.body == Body::Car && s[1] > ear[1] - 1.5 => {
+                    ([0.72 * if s[0] < 0.0 { -1.0 } else { 1.0 }, s[1].clamp(ear[1] - 0.6, ear[1] + 0.6), ear[2]], 10.0, false)
+                }
                 Feed::Tip(_) => {
                     // the rear window: right behind the seats, or a boot away
                     let y = if front { ear[1] - 1.5 } else { ear[1] - 0.5 };
@@ -239,12 +249,18 @@ impl Cabin {
             echo_lp: [0.0; LAYERS],
             echo_a: one_pole(3500.0, sr),
             echo_tap: [[back(0.45, 0.35), back(1.55, 0.27)], [back(0.80, 0.25), back(1.70, 0.27)]],
+            place: [[Shape::fit(|f| 10f64.powf(-partition(f, 10.0, false, holes) / 20.0) * GLASS.sqrt(), sr); 2]; LAYERS],
             at: 0,
         }
     }
 
-    #[inline]
     pub fn step(&mut self, bus: &Bus) -> Ears {
+        self.step_in(bus, None)
+    }
+
+    /// `outside`: what the walls of the place send back onto the car's body.
+    #[inline]
+    pub fn step_in(&mut self, bus: &Bus, outside: Option<Ears>) -> Ears {
         self.at = self.at.wrapping_add(1);
         let at = self.at;
         let mut out = [[0.0f32; 2]; LAYERS];
@@ -270,6 +286,14 @@ impl Cabin {
             let x = c.band[1].run(x) * c.gain;
             out[INTAKE][0] += x;
             out[INTAKE][1] += x;
+        }
+        if let Some(x) = outside {
+            // both sides of the body drive the small room together
+            for l in 0..LAYERS {
+                for e in 0..2 {
+                    out[l][e] += self.place[l][e].run(0.8 * x[l][e] + 0.6 * x[l][1 - e]);
+                }
+            }
         }
         let mask = self.echo.len() - 1;
         for (l, o) in out.iter_mut().enumerate() {
@@ -299,6 +323,7 @@ impl Cabin {
         if let Some(c) = &mut self.channel {
             c.band = c.rest;
         }
+        self.place.iter_mut().flatten().for_each(|s| s.clear());
         self.echo.fill([0.0; LAYERS]);
         self.echo_lp = [0.0; LAYERS];
         self.shell.clear();

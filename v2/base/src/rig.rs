@@ -279,6 +279,27 @@ impl Rig {
             ],
             Body::Car => vec![side(0.5, -2.2, 0.33, back, all.clone())],
         };
+        // the player's own pipes end where he drew them
+        let design = c.exhaust_design.as_ref().filter(|_| !stubs);
+        let tips = match design {
+            None => tips,
+            Some(d) => {
+                // two pipes of a two-bank engine: each bank its own, the pipe
+                // that starts further left for the left one
+                let own = d.paths.len() == 2 && collectors.len() == 2;
+                let swap = own && d.paths[0].curve[0][0] > d.paths[1].curve[0][0];
+                d.paths
+                    .iter()
+                    .enumerate()
+                    .map(|(k, p)| Tip {
+                        pos: p.point(p.length()),
+                        radius: d.tip.radius,
+                        collectors: if own { vec![k ^ swap as usize] } else { all.clone() },
+                        dir: p.dir,
+                    })
+                    .collect()
+            }
+        };
         let intake_mouth: P3 = match (body, c.engine_layout.as_str()) {
             (Body::Aircraft, _) => [0.0, 0.8, 1.3],
             (Body::Formula, _) => [0.0, -0.05, 0.98],
@@ -296,6 +317,12 @@ impl Rig {
             0.5 * (tip_mid[1] + engine_pos[1]),
             if body == Body::Car { 0.22 } else { 0.5 * (tip_mid[2] + engine_pos[2]) },
         ];
+        // half way along, and nearer to a silencer if there is one
+        let exhaust_mid = design.map_or(exhaust_mid, |d| {
+            let at = d.boxes.last().map_or(0.5, |b| 0.5 * (0.5 + b.at));
+            let p: Vec<P3> = d.paths.iter().map(|p| p.point(at * p.length())).collect();
+            std::array::from_fn(|i| p.iter().map(|p| p[i]).sum::<f64>() / p.len() as f64)
+        });
         let litres = swept.iter().sum::<f64>() * 1e3 / if kind == Kind::Rotary { 2.0 } else { 1.0 };
         let race = c.straight_cut && !c.has_cat;
         let density = match c.block_material.as_str() {

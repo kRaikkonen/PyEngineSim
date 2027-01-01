@@ -95,7 +95,7 @@ pub fn sources(cfg: &Cfg, rig: &Rig) -> Vec<(Feed, P3)> {
         (Feed::Block, e),
         (Feed::HeaderShell, [e[0] + 0.2, e[1], e[2] + dh]),
         (Feed::IntakeShell, [e[0] - 0.1, e[1] + 0.05, e[2] + di]),
-        (Feed::PipeShell, shell_middle(rig)),
+        (Feed::PipeShell, shell_middle(cfg, rig)),
         (Feed::Gearbox, rig.gearbox_pos),
     ];
     for (k, t) in rig.tips.iter().enumerate() {
@@ -116,9 +116,9 @@ pub fn sources(cfg: &Cfg, rig: &Rig) -> Vec<(Feed, P3)> {
 /// together, and they hang in the open right under the rear bumper.  The bus
 /// has one signal for both, so it sits half way between the middle of the run
 /// and a silencer 0.4 m ahead of the mouth.
-fn shell_middle(rig: &Rig) -> P3 {
+fn shell_middle(cfg: &Cfg, rig: &Rig) -> P3 {
     let m = rig.exhaust_mid;
-    if rig.body != Body::Car {
+    if rig.body != Body::Car || cfg.exhaust_design.is_some() {
         return m;
     }
     let rear = rig.tips[0].pos[1] + 0.4;
@@ -176,6 +176,23 @@ pub fn screen(f: f64, detour: f64) -> f64 {
     1.0 / (1.0 + (il - 1.0) * known).sqrt()
 }
 
+/// How much longer the way from a mouth to an ear behind a road car is than the
+/// straight one, if the body stands in that (m).
+fn behind_body(rig: &Rig, s: P3, ear: P3) -> Option<f64> {
+    let (rear, half, top) = (-2.2, 0.90, 1.0);
+    if rig.body != Body::Car || s[1] < rear + 0.25 || s[2] > top {
+        return None;
+    }
+    let u = (rear - s[1]) / (ear[1] - s[1]);
+    let at: P3 = std::array::from_fn(|i| s[i] + u * (ear[i] - s[i]));
+    let way = |c: P3| dist(s, c) + dist(c, ear) - dist(s, ear);
+    (at[0].abs() < half && at[2] < top).then(|| {
+        let side = if s[0] < 0.0 { -half } else { half };
+        // round the nearer corner, over the deck, under the bumper
+        way([side, rear, at[2]]).min(way([at[0], rear, top])).min(way([at[0], rear, 0.2]))
+    })
+}
+
 struct Path {
     feed: Feed,
     layer: usize,
@@ -206,6 +223,8 @@ pub struct Scene {
     bay: Option<Bay>,
     /// what stands along the road (behind the car only)
     street: Option<Street>,
+    /// how much of it is heard: another place may stand round the car
+    road: f32,
 }
 
 /// What lines the road.  Outdoors nothing comes back from above and most
@@ -223,17 +242,17 @@ pub struct Scene {
 /// click, over within 0.25 s.  Line by line it can be more, because the direct
 /// sound has holes (the road's image, two banks that cancel in the middle
 /// behind the car) and the street, which hears the car from the side, has not.
-struct Along {
+pub struct Along {
     /// a hedge, fence or low wall right and left of the car's middle (m), and
     /// the part of the pressure it returns (range 0 .. 0.8 for a wall)
-    verge: [f64; 2],
-    verge_back: f64,
+    pub verge: [f64; 2],
+    pub verge_back: f64,
     /// the house fronts (range 6-20 m: front gardens and pavement)
-    front: [f64; 2],
+    pub front: [f64; 2],
     /// two floors (range 4-10 m)
-    height: f64,
+    pub height: f64,
     /// the part of the row that is house and not gap (0 for a field, 1 a terrace)
-    built: f64,
+    pub built: f64,
 }
 
 /// A car keeping right on a two-lane street with houses: some 21 m from front
@@ -257,7 +276,7 @@ const FRONT_SCATTERS: f64 = 0.4;
 /// Source and listener are both over the road: each surface sees the source
 /// and its image, and the ear hears both.  Energy 1 + 0.95^2; the direct
 /// sound has the same.
-const OVER_ROAD: f64 = 1.38;
+pub const OVER_ROAD: f64 = 1.38;
 
 /// One return: samples ago, and at the two ears.
 #[derive(Clone, Copy, Debug)]
@@ -280,7 +299,7 @@ impl Along {
     /// Every return as (way in m, how far to the right it comes from -1..1,
     /// amplitude re the source's pressure at 1 m): hedge, then houses.
     /// `back`: how far the ear is behind the source.
-    fn returns(&self, back: f64) -> (Vec<[f64; 3]>, Vec<[f64; 3]>) {
+    pub fn returns(&self, back: f64) -> (Vec<[f64; 3]>, Vec<[f64; 3]>) {
         let far = |across: f64| (across * across + back * back).sqrt();
         let hedge = [1.0, -1.0].iter().zip(self.verge).map(|(s, d)| {
             let r = far(2.0 * d);
@@ -383,11 +402,33 @@ impl Street {
     }
 }
 
-struct Place {
-    ear: P3,
-    look: P3,
+/// Amplitude a source keeps to the sides of the car; `open`: the engine bay is.
+pub fn aside_of<'a>(feed: Feed, cfg: &'a Cfg, rig: &'a Rig, open: bool) -> impl Fn(f64) -> f64 + 'a {
+    let bay = matches!(feed, Feed::Block | Feed::Face(_) | Feed::Shake | Feed::HeaderShell | Feed::IntakeShell | Feed::Casing);
+    let mouth_of = match feed {
+        Feed::Tip(k) => Some((rig.tips[k].radius, rig.tips[k].dir)),
+        Feed::Intake | Feed::AtIntake => Some((intake_radius(cfg, rig), intake_dir(rig, cfg))),
+        _ => None,
+    };
+    move |f: f64| {
+        if let Some((a, dir)) = mouth_of {
+            let n = if matches!(feed, Feed::Tip(_)) { 1.0 } else { nose(f, cfg, rig) };
+            return n * mouth(f, a, dir[0].abs());
+        }
+        match feed {
+            // out under the sill
+            Feed::PipeShell | Feed::Gearbox | Feed::Screamer | Feed::Bov => screen(f, 0.05),
+            _ if bay && !open => lid(f, rig.body),
+            _ => 1.0,
+        }
+    }
+}
+
+pub struct Place {
+    pub ear: P3,
+    pub look: P3,
     /// how much an ear favours its own side
-    width: f64,
+    pub width: f64,
     /// nearest a source is taken (m)
     near: f64,
     /// is the car on a road, with what stands beside it
@@ -407,7 +448,7 @@ fn body_edge(rig: &Rig, cfg: &Cfg) -> P3 {
     }
 }
 
-fn place(view: View, rig: &Rig) -> Place {
+pub fn place(view: View, rig: &Rig) -> Place {
     let e = rig.engine_pos;
     match (view, rig.body) {
         (View::Chase, b) => {
@@ -500,7 +541,14 @@ impl Scene {
                             }
                         }
                         (View::Chase, body) => match feed {
-                            Feed::Tip(_) => {}
+                            Feed::Tip(_) => {
+                                // a mouth under or beside the car, seen from
+                                // behind past its rear corner or from below
+                                if let Some(way) = behind_body(rig, s, p.ear).filter(|_| cfg.exhaust_design.is_some()) {
+                                    let (over, under) = (screen(f, way), 0.35 / (1.0 + (f / 1500.0).powi(2)).sqrt());
+                                    g *= (over * over + under * under).sqrt().min(1.0);
+                                }
+                            }
                             Feed::PipeShell | Feed::Gearbox => {
                                 // out under the rear bumper
                                 g *= screen(f, around([s[0], -2.2, 0.25]));
@@ -532,21 +580,7 @@ impl Scene {
                 let shape = Shape::fit(mag, sr);
                 // to the sides there is no body in the way, only what the
                 // source itself is shut in by; a mouth points past the houses
-                let aside = Shape::fit(
-                    |f: f64| {
-                        if let Some((a, dir)) = mouth_of {
-                            let n = if matches!(feed, Feed::Tip(_)) { 1.0 } else { nose(f, cfg, rig) };
-                            return n * mouth(f, a, dir[0].abs());
-                        }
-                        match feed {
-                            // out under the sill
-                            Feed::PipeShell | Feed::Gearbox | Feed::Screamer | Feed::Bov => screen(f, 0.05),
-                            _ if bay => lid(f, rig.body),
-                            _ => 1.0,
-                        }
-                    },
-                    sr,
-                );
+                let aside = Shape::fit(aside_of(feed, cfg, rig, false), sr);
                 let gain = |q: P3, ear: P3| {
                     let d = dist(q, ear);
                     let side = ((q[0] - p.ear[0]) * right[0] + (q[1] - p.ear[1]) * right[1]) / dist(q, p.ear);
@@ -600,7 +634,17 @@ impl Scene {
             // sound is up to 4 m further on, a few ms in returns of 40 and more
             Street::new(w, 3.0, first, p.width, sr)
         });
-        Scene { paths, at: 0, bay, street }
+        Scene { paths, at: 0, bay, street, road: 1.0 }
+    }
+
+    /// How much is heard of what stands along the open road, 0..1.
+    #[inline]
+    pub fn set_road(&mut self, g: f32) {
+        if g > 0.0 && self.road <= 0.0 {
+            self.paths.iter_mut().for_each(|p| p.aside.clear());
+            self.street.iter_mut().for_each(|s| s.clear());
+        }
+        self.road = g;
     }
 
     #[inline]
@@ -614,7 +658,7 @@ impl Scene {
             let x = p.shape.run(raw);
             p.dull += p.dull_a * (x - p.dull);
             let mask = p.ring.len() - 1;
-            let out_to = if self.street.is_some() { p.aside.run(raw) } else { 0.0 };
+            let out_to = if self.street.is_some() && self.road > 0.0 { p.aside.run(raw) } else { 0.0 };
             p.ring[at & mask] = [x, p.dull, p.tail.as_mut().map_or(0.0, |t| t.feed(raw)), out_to];
             aside[p.layer] += p.ring[at.wrapping_sub(p.across) & mask][3];
             for e in 0..2 {
@@ -630,7 +674,15 @@ impl Scene {
             b.step(bus, &mut out, &mut aside);
         }
         if let Some(s) = &mut self.street {
-            s.step(aside, at, &mut out);
+            if self.road >= 1.0 {
+                s.step(aside, at, &mut out);
+            } else if self.road > 0.0 {
+                let mut o = [[0.0f32; 2]; LAYERS];
+                s.step(aside, at, &mut o);
+                for (a, b) in out.iter_mut().flatten().zip(o.iter().flatten()) {
+                    *a += self.road * b;
+                }
+            }
         }
         out
     }

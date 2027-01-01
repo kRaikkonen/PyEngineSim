@@ -15,7 +15,11 @@ for (const key of Object.keys(fleet).filter((_, i) => i % step === first)) {
   for (t = 0; t < 40; t += 0.004) { run.boost = f.cfg.boost_bar || 0; run.step(0.004, 1, 0); top = Math.max(top, run.rpm); if (!t100 && run.v > 27.78) t100 = t; }
   if (Math.abs(idle / run.idle - 1) > 0.12) fail.push('idle ' + idle.toFixed(0));
   if (!run.prop && run.gear < 2) fail.push('gear ' + run.gear);
-  if (top > run.top) fail.push('over ' + top);
+  if (top > 1.03 * run.top) fail.push('over ' + top.toFixed(0));
+  // neutral, flat out: it must bounce off the limiter, not run away or stand still
+  if (!run.prop) { const q = new Car(key, f.cfg, f.nm); q.start(); let hi = 0, lo = 1e9, cuts = 0; for (t = 0; t < 7; t += 0.004) { q.boost = f.cfg.boost_bar || 0; q.step(0.004, t > 2 ? 1 : 0, 0); if (t > 5) { hi = Math.max(hi, q.rpm); lo = Math.min(lo, q.rpm); } } for (const e of q.events) if (e[0] === 'limit') cuts++; if (hi > 1.03 * q.top || lo < 0.85 * q.top || hi - lo < 20 || cuts < 5) fail.push(`limiter ${lo.toFixed(0)}-${hi.toFixed(0)} ${cuts}`);
+    // a downshift far beyond the redline: refused by a computer, allowed by a hand
+    const d = new Car(key, f.cfg, f.nm); d.start(); d.starting = 0; d.auto = false; d.gear = 3; d.clutch = 1; d.v = 1.25 * d.top / (d.ratio(2) * 30 / Math.PI) * f.cfg.wheel_radius; const ok = d.to(2); if (ok === d.box.guard) fail.push('lockout'); }
   const x = (await WebAssembly.instantiate(mod, {})).exports, view = (T, p, n) => new T(x.memory.buffer, p, n);
   const text = new TextEncoder().encode(JSON.stringify(f.cfg) + '\0'), j = x.v2_alloc(text.length), row = x.v2_alloc(224), out = x.v2_alloc(2048);
   view(Uint8Array, j, text.length).set(text); view(Float64Array, row, 28).set(f.cal);

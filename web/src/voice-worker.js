@@ -1,23 +1,24 @@
 // Runs the engine voice (Rust, WebAssembly) away from the page.
-//   page -> worker   {wasm} {car: {key, cfg, cal}, rate} {drive: [...]} {view} {layers} {volume} {open} {port}
-//   worker -> page   {ready} {car} {status, load} {error}
-//   player -> worker (over the port) number of blocks it wants; worker -> player blocks of 256 stereo frames
-const BLOCK = 256;
-let module, x, voice = 0, out = 0, stat = 0, rate = 48000, player = null;
+//   page -> worker   {wasm} {car: {key, cfg, cal}, rate} {drive: [...]} {view} {place} {layers} {volume} {open} {tracing} {port}
+//   worker -> page   {ready} {car} {status, load} {scope} {error}
+//   player -> worker (over the port) number of blocks it wants; worker -> player blocks of 128 stereo frames
+const BLOCK = 128;
+let module, x, voice = 0, out = 0, stat = 0, trace = 0, tracing = false, traced = 0, rate = 48000, player = null;
 let current = null, spent = 0, played = 0, told = 0;
-const want = { view: 0, layers: [0, 0, 0, 0], volume: 1, open: 1, drive: [0, 0, 0, 0, 1, 1, 0, 88] };
+const want = { view: 0, place: 1, layers: [0, 0, 0, 0], volume: 1, open: 1, drive: [0, 0, 0, 0, 1, 1, 0, 88] };
 
 const mem = (T, p, n) => new T(x.memory.buffer, p, n);
 
 async function fresh() {
   x = (await WebAssembly.instantiate(module, {})).exports;
   out = x.v2_alloc(BLOCK * 8);
-  stat = x.v2_alloc(64);
+  stat = x.v2_alloc(84);
+  trace = x.v2_alloc(256 * 32);
   voice = 0;
 }
 
 function apply() {
-  x.v2_set_view(voice, want.view);
+  x.v2_set_view(voice, want.view); x.v2_set_place(voice, want.place);
   want.layers.forEach((db, i) => x.v2_set_layer_gain(voice, i, db));
   x.v2_set_volume(voice, want.volume);
   x.v2_set_open(voice, want.open);
@@ -26,6 +27,7 @@ function apply() {
 
 async function load(car) {
   if (!x) await fresh();
+  player?.postMessage('new');
   if (voice) {
     // out of the old car without a click
     x.v2_set_open(voice, 0);
@@ -70,7 +72,8 @@ async function blocks(n) {
     if (now - told > 14) {
       told = now;
       x.v2_status(voice, stat);
-      postMessage({ status: mem(Float32Array, stat, 16).slice(), load: spent / played });
+      postMessage({ status: mem(Float32Array, stat, 21).slice(), load: spent / played });
+      if (tracing && now - traced > 60 && x.v2_scope(voice, trace, 256) === 256) { traced = now; postMessage({ scope: mem(Float32Array, trace, 2048).slice() }); }
       if (played > 1000) { spent *= 0.5; played *= 0.5; }
     }
   } catch (e) {
@@ -94,7 +97,8 @@ onmessage = ({ data: m }) => {
     if (m.wasm) { module = await WebAssembly.compile(m.wasm); await fresh(); postMessage({ ready: true }); }
     if (m.rate) rate = m.rate;
     if (m.port) { player = m.port; player.onmessage = (e) => blocks(e.data); }
-    for (const k of ['view', 'layers', 'volume', 'open']) if (m[k] !== undefined) want[k] = m[k];
+    if (m.tracing !== undefined) tracing = m.tracing;
+    for (const k of ['view', 'place', 'layers', 'volume', 'open']) if (m[k] !== undefined) want[k] = m[k];
     if (m.car) await load(m.car); else if (voice) apply();
   }).catch((e) => postMessage({ error: String(e.message || e) }));
 };

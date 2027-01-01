@@ -141,6 +141,8 @@ pub struct Valvetrain {
     small: Timing,
     /// how far full demand turns the cams (crank deg): exhaust, intake
     travel: [f64; 2],
+    /// peak lift of the working lobes, exhaust and intake (mm)
+    pub lift_mm: [f64; 2],
 }
 
 /// Peak lift, seat-to-seat duration and centre of one lobe, and whether
@@ -289,7 +291,7 @@ impl Valvetrain {
             small_t.inl.half = 0.5 * 130.0;
         }
         let head = |n: f64, d: f64, lift_mm: f64| Valves::poppet(n, d * bore, lift_mm * 1e-3);
-        Valvetrain { shape, ex: head(ne, de, big[0].lift_mm), inl: head(ni, di, big[1].lift_mm), gear, big: big_t, small: small_t, travel }
+        Valvetrain { shape, ex: head(ne, de, big[0].lift_mm), inl: head(ni, di, big[1].lift_mm), gear, big: big_t, small: small_t, travel, lift_mm: [big[0].lift_mm, big[1].lift_mm] }
     }
 
     /// Port timing in shaft degrees of a 1080 deg cycle, x 2/3.  Street: the
@@ -316,7 +318,16 @@ impl Valvetrain {
             big: t,
             small: t,
             travel: [0.0; 2],
+            // a port has no lift: the open share x 10
+            lift_mm: [10.0; 2],
         }
+    }
+
+    /// How far the phasers have turned the cams from where they park, in the
+    /// direction each works: exhaust later, intake earlier (crank deg).
+    pub fn turned(&self, vvt: f64) -> [f64; 2] {
+        let v = vvt.clamp(0.0, 1.0);
+        [v * self.travel[0], -v * self.travel[1]]
     }
 
     /// The cycle's timing for the ecu's demands (0..1 each).  `high` of a

@@ -1,0 +1,136 @@
+// The exhaust behind the headers: the car's own, or the one the player draws.  Points are kept in the engine's space (metres).
+import { T, TAU, v3, clamp, lerp, lathe, ring, tube, flange, pierced, plate, circle, box, along, place, join, rod } from './kit.js';
+import { ghost } from './kit.js';
+const POS = { mid: [-0.75, 0.45], rear: [-1.65, 0.45], front: [1.35, 0.55] };
+export const where = (s) => (s.pro === 'truck' ? [2, 1.1] : s.pro === 'air' ? [1, 1.9] : s.pro === 'formula' ? POS.mid : POS[s.c.engine_layout] || POS.front);
+export const toCar = (s, p) => { const [y, h] = where(s); return [-p[2], y - p[0], p[1] + h].map((v) => Math.round(v * 1000) / 1000); };
+const fromCar = (s, [x, y, z]) => { const [e, h] = where(s); return [e - y, z - h, -x]; };
+export const MATERIALS = { stainless: [0xd6d8d8, 1, 0.24, 1.2], titanium: [0xb9b2a8, 1, 0.3, 0.9], inconel: [0x9a948c, 1, 0.38, 0.8], steel: [0x6a6866, 0.8, 0.55, 1.6] };
+export const LIMITS = { bore: [38, 110], wall: [0.6, 3], holeBox: [2, 6], poroBox: [0.1, 0.5], hole: [3, 12], poro: [0.1, 0.55], tipLen: [0.06, 0.3] };
+
+/** pipe ends of the car as it left the factory, in engine space */
+function ends(s) {
+  const c = s.c, two = s.start.length > 1, C = (x, y, z) => v3(...fromCar(s, [x, y, z]));
+  if (s.pro === 'truck') return [C(-1.1, 0.4, 3.4), C(1.1, 0.4, 3.4)];
+  if (s.pro === 'formula') return c.induction === 'turbo' || !two ? [C(0, -1.9, 0.75)] : [C(-0.28, -1.35, 0.75), C(0.28, -1.35, 0.75)];
+  return two ? [C(-0.5, -2.2, 0.33), C(0.5, -2.2, 0.33)] : [C(0.5, -2.2, 0.33)];
+}
+const nearest = (s, z) => s.start.reduce((a, b) => (Math.abs(b.p.z - z) < Math.abs(a.p.z - z) ? b : a)).p;
+const list = (pts) => pts.map((p) => [p.x, p.y, p.z].map((v) => Math.round(v * 1000) / 1000));
+export function stock(s) {
+  const fl = s.start[0].p.y, out = ends(s);
+  if (s.pro === 'formula') return out.map((e) => { const a = nearest(s, e.z); return list([a, v3(lerp(a.x, e.x, 0.4), lerp(a.y, e.y, 0.55), lerp(a.z, e.z, 0.45)), v3(lerp(a.x, e.x, 0.75), e.y - 0.01, e.z), e]); });
+  if (s.pro === 'truck') return out.map((e) => { const a = nearest(s, e.z); return list([a, v3(lerp(a.x, e.x, 0.5), a.y, lerp(a.z, e.z, 0.5)), v3(e.x, a.y + 0.05, e.z * 0.96), v3(e.x, a.y + 0.6, e.z), e]); });
+  return out.map((e) => { const a = nearest(s, e.z), L = e.x - a.x, f = Math.min(fl, e.y); return list(L > 1.6 ? [a, v3(a.x + 0.35, f, lerp(a.z, e.z * 0.35, 0.5)), v3(a.x + L * 0.55, f, e.z * 0.35), v3(e.x - 0.75, f + 0.02, e.z * 0.7), v3(e.x - 0.42, e.y, e.z), e] : [a, v3(a.x + L * 0.35, lerp(a.y, e.y, 0.4), lerp(a.z, e.z, 0.35)), v3(a.x + L * 0.6, e.y, lerp(a.z, e.z, 0.9)), e]); });
+}
+const base = (s) => ({ bore: Math.round(clamp((s.c.exhaust_radius_m || 0.03) * 2000, 40, 110)), wall: 1.2, mat: 'stainless', cat: (s.orig || s.c).has_gpf ? 'gpf' : (s.orig || s.c).has_cat ? 'cat' : 'none', muffler: s.c.muffler_type === 'absorptive' ? 'perforated' : 'chambered', box: 0.42, holeBox: 3.5, poroBox: 0.3, tip: 'round', tipLen: 0.12, hole: 6, poro: 0.3, sleeve: 'plain', mirror: true });
+export const PRESETS = ['stock', 'twin', 'side', 'high', 'straight', 'ak'];
+/** a whole design from a name */
+export function preset(s, name) {
+  const d = { ...base(s), name, paths: stock(s) }; if (name === 'stock') return d;
+  const fl = s.start[0].p.y, [ey, eh] = where(s), back = ey + 2.2, a = (z) => nearest(s, z), low = Math.max(fl, -eh + 0.16);
+  const twin = (zEnd, yEnd, xEnd) => [1, -1].map((q) => { const p = a(q), L = xEnd - p.x; return list([p, v3(p.x + L * 0.25, low, lerp(p.z, q * zEnd * 0.5, 0.6)), v3(p.x + L * 0.62, low + 0.01, q * zEnd * 0.8), v3(xEnd - Math.min(0.34, L * 0.22), yEnd, q * zEnd), v3(xEnd, yEnd, q * zEnd)]); });
+  if (name === 'twin') { d.paths = twin(0.5, 0.33 - eh, back); d.bore = Math.min(d.bore, 64); }
+  if (name === 'side') { const x = Math.max(s.start[0].p.x + 0.55, s.pro === 'car' && s.c.engine_layout === 'front' ? 1.6 : s.start[0].p.x + 0.55); d.paths = [1, -1].map((q) => { const p = a(q); return list([p, v3(lerp(p.x, x, 0.45), low, q * 0.42), v3(x - 0.1, low, q * 0.68), v3(x + 0.08, low + 0.02, q * 0.9)]); }); d.cat = 'none'; d.muffler = 'none'; d.tip = 'slash'; }
+  if (name === 'high') { const y = 0.66 - eh, q = s.start.length > 1 ? [1, -1] : [1, -1]; d.paths = q.map((k) => { const p = a(k), L = back - p.x; return list([p, v3(p.x + L * 0.4, low + 0.03, k * 0.16), v3(p.x + L * 0.72, lerp(low, y, 0.45), k * 0.1), v3(back - Math.min(0.24, L * 0.2), y, k * 0.07), v3(back, y + 0.01, k * 0.07)]); }); d.bore = Math.min(d.bore, 66); d.muffler = 'perforated'; d.box = 0.3; }
+  if (name === 'straight') { d.paths = s.start.map((o) => { const p = o.p, L = back - p.x; return list([p, v3(p.x + L * 0.33, low, p.z), v3(p.x + L * 0.7, low + 0.01, p.z), v3(back, low + 0.03, p.z)]); }); d.cat = 'none'; d.muffler = 'none'; d.bore = Math.min(110, d.bore + 8); }
+  if (name === 'ak') { d.paths = twin(0.52, 0.35 - eh, back + 0.02); d.mat = 'titanium'; d.wall = 0.9; d.muffler = 'perforated'; d.tip = 'pierced'; d.tipLen = 0.15; d.sleeve = 'carbon'; d.hole = 7; d.poro = 0.34; d.bore = clamp(d.bore, 60, 76); d.cat = d.cat === 'none' ? 'none' : 'cat'; }
+  return d;
+}
+const curve = (p) => new T.CatmullRomCurve3(p.map((q) => v3(...q)), false, 'centripetal');
+/** boxes on the way: share of the length, what they are */
+function boxes(s, d, L) {
+  const o = [], r = d.bore / 2000, put = (at, id, kind, len, R, more) => { const h = Math.min(len, L * 0.3) / L; o.push({ at, id, kind, len: h * L, R, ...more }); };
+  if (d.cat !== 'none') put(clamp(0.24 / L + 0.05, 0.08, 0.3), d.cat === 'gpf' ? (s.diesel ? 'dpf' : 'gpf') : s.diesel ? 'dpf' : 'cat', 'brick', d.cat === 'gpf' ? 0.26 : 0.17, r * 1.75 + 0.012);
+  if (d.muffler !== 'none') { if (L > 2) put(0.5, 'resonator', 'resonator', 0.3, r * 1.55 + 0.01, { hole: 3, poro: 0.25 }); const h = Math.min(d.box, L * 0.32); put(clamp(1 - (h / 2 + d.tipLen + 0.16) / L, 0.45, 0.9), 'muffler', d.muffler, h, r * 1.9 + 0.022, { hole: d.holeBox, poro: d.poroBox }); }
+  return o;
+}
+/** what the voice is told; null for the car's own exhaust */
+export function toVoice(s, d) {
+  if (!d || d.name === 'stock') return null;
+  const L = Math.min(...d.paths.map((p) => curve(p).getLength()));
+  return { paths: d.paths.map((p) => p.map((q) => toCar(s, q))), radius_m: d.bore / 2000, wall_mm: d.wall, material: d.mat, cat: d.cat !== 'none',
+    boxes: boxes(s, d, L).filter((b) => b.kind !== 'brick').map((b) => ({ at: +b.at.toFixed(3), kind: b.kind, length_m: +b.len.toFixed(3), diameter_m: +(b.R * 2).toFixed(3), hole_mm: b.hole, porosity: b.poro })),
+    tip: { radius_m: +(d.bore / 2000 * (d.tip === 'round' ? 1 : 1.12)).toFixed(4), length_m: d.tipLen, perforated: d.tip === 'pierced', hole_mm: d.hole, porosity: d.poro, slash: d.tip === 'slash' } };
+}
+export const lengths = (d) => d.paths.map((p) => curve(p).getLength());
+
+/** colours that heat leaves on titanium and steel: straw, purple, blue, then bare metal again */
+const TINT = [[1, 1, 1], [0.98, 0.83, 0.5], [0.82, 0.5, 0.42], [0.55, 0.38, 0.75], [0.33, 0.5, 0.95], [0.6, 0.78, 0.92]];
+const tint = (h) => { const u = clamp(h, 0, 0.999) * (TINT.length - 1), i = u | 0, f = u - i; return TINT[i].map((v, k) => lerp(v, TINT[i + 1][k], f)); };
+
+export class Pipes {
+  constructor(view) { this.view = view; this.root = new T.Group(); view.extra.add(this.root); this.mats = []; }
+  clear() { this.root.traverse((o) => { o.geometry?.dispose(); }); this.root.clear(); for (const m of this.mats) m.dispose(); this.mats = []; }
+  add(id, g, m) { const o = new T.Mesh(g, m); o.userData = { id, solid: m }; this.root.add(o); return o; }
+  mat(c, metal, rough, more = {}) { const m = new T.MeshStandardMaterial({ color: c, metalness: metal, roughness: rough, ...more }); this.mats.push(m); return m; }
+  build(s, d) {
+    this.clear(); this.s = s; this.d = d; if (!s.start?.length || !d) return; const r = d.bore / 2000, [col, me, ro] = MATERIALS[d.mat], M = this.mat(col, me, ro, { vertexColors: true }), S = this.mat(0xcfd3d6, 1, 0.3), K = this.mat(0x1b1d20, 0.35, 0.28), B = this.mat(0xc9b48a, 0.1, 0.9), W = this.mat(0xe6e0c8, 0, 1), I = this.mat(col, me, ro * 0.9, { side: T.DoubleSide });
+    this.pipes = d.paths.map((p) => {
+      const cv = curve(p), L = cv.getLength(), bx = boxes(s, d, L), at = (x) => cv.getPointAt(clamp(x / L, 0, 1)), tipAt = L - d.tipLen * 0.55, cuts = []; let from = 0; for (const b of bx) { cuts.push([from, b.at * L - b.len / 2 + 0.01]); from = b.at * L + b.len / 2 - 0.01; } cuts.push([from, L - d.tipLen * 0.4]);
+      const heat = d.mat === 'titanium' ? 1 : d.mat === 'stainless' ? 0.42 : 0, weld = [];
+      for (const [a, b] of cuts) {
+        if (b - a < 0.02) continue; const N = Math.max(3, Math.ceil((b - a) / 0.05)), pts = Array.from({ length: N + 1 }, (_, i) => at(a + (b - a) * i / N));
+        const col2 = (t) => { const x = a + (b - a) * t, near = Math.exp(-x / 0.5) * 0.85 + Math.max(...[a, b].map((q) => Math.exp(-Math.abs(x - q) / 0.035))) * 0.95; return tint(Math.min(1, near) * heat); };
+        this.add('pipe', tube(pts, r, { seg: N * 4, round: 26, caps: false, color: col2 }), M); weld.push(a, b);
+      }
+      const dirAt = (x) => cv.getTangentAt(clamp(x / L, 0, 1)), seat = (x, back = 0) => { const q = at(x), t = dirAt(x); return along(q.clone().addScaledVector(t, -back), q.clone().add(t)); };
+      this.add('pipe', join([...weld.slice(1, -1).map((x) => [ring(r * 1.07, r * 0.98, 0.006, 30, 0.002), seat(x, 0.003)]), [flange(r * 1.03, 0.01, 1.7), new T.Matrix4().compose(at(0.006), new T.Quaternion().setFromUnitVectors(v3(0, 0, 1), dirAt(0)), v3(1, 1, 1))]]), S);
+      for (const b of bx) {
+        const a = b.at * L - b.len / 2, m = along(at(a), at(a + b.len)), h = at(a).distanceTo(at(a + b.len)), R = b.R, oval = b.id === 'muffler' ? new T.Matrix4().makeScale(1.25, 1, 0.92) : new T.Matrix4(), c = 0.03, mm = m.clone().multiply(oval);
+        this.add(b.id, join([[lathe([[r, 0], [r * 1.05, 0.0], [R - 0.004, c], [R, c + 0.006], [R, h - c - 0.006], [R - 0.004, h - c], [r * 1.05, h], [r, h]], 44), mm], ...[0.16, 0.84].map((q) => [ring(R * 1.015, R * 0.99, 0.008, 44), mm.clone().multiply(place(0, h * q, 0))])]), b.id === 'muffler' && d.sleeve === 'carbon' ? K : I);
+        if (b.kind === 'brick') { const q = [], n = 9; for (let i = -n; i <= n; i++) for (let j = -n; j <= n; j++) { const u = i / n * R * 0.9, w = j / n * R * 0.9; if (Math.hypot(u, w) < R * 0.88) q.push([box(R * 0.075, h - 2.4 * c, R * 0.075, 0), place(u, h / 2, w)]); } this.add(b.id, join(q.map(([g, x]) => [g, mm.clone().multiply(x)])), b.id === 'cat' ? B : W); }
+        else if (b.kind === 'chambered') { const pl = (y) => [plate(circle(0, 0, R * 0.985, 40), 0.002, 0.0003, [circle(R * 0.42, 0, r * 0.62, 18).reverse(), circle(-R * 0.42, 0, r * 0.62, 18).reverse()]), mm.clone().multiply(place(0, y, 0, Math.PI / 2))]; this.add(b.id, join([pl(h * 0.36), pl(h * 0.66), ...[[1, 0.02, 0.5], [-1, 0.22, 0.82], [1, 0.52, 0.98]].map(([q, y0, y1]) => [ring(r * 0.62, r * 0.58, h * (y1 - y0), 24), mm.clone().multiply(place(q * R * 0.42, h * y0, 0))])]), S); }
+        else { const core = pierced(r, h - 0.02, Math.max(b.hole, 3.2) / 1000, b.poro, 0.0012, 0.04, 6); this.add(b.id, join([[core, m.clone().multiply(place(0, 0.01, 0))]]), I); this.add(b.id, join([[lathe([[R * 0.96, c + 0.01], [r * 1.04, c + 0.01], [r * 1.04, c + 0.02], [R * 0.96, c + 0.02], [R * 0.96, c + 0.01]], 30), mm]]), W); }
+      }
+      // the mouth
+      const e = at(L), u = dirAt(L), mt = along(e.clone().addScaledVector(u, -d.tipLen), e), rt = r * (d.tip === 'round' ? 1.14 : 1.24), h = d.tipLen;
+      if (d.tip === 'pierced') { this.add('tip', join([[lathe([[r, 0], [rt, 0.018], [rt, h], [rt - 0.0016, h], [rt - 0.0016, 0.02], [r, 0.003]], 56), mt]]), d.sleeve === 'carbon' ? this.mat(0x1b1d20, 0.35, 0.28, { side: T.DoubleSide }) : I); this.add('tip', join([[pierced(rt - 0.009, h - 0.012, d.hole / 1000, d.poro, 0.0013, 0.05, 10), mt.clone().multiply(place(0, 0.01, 0))], [ring(rt - 0.001, rt - 0.0105, 0.0016, 56, 0.0004), mt.clone().multiply(place(0, h - 0.003, 0))]]), I); }
+      else { const g = lathe([[r, 0], [rt, 0.014], [rt, h * 0.97], [rt + 0.0016, h], [rt - 0.003, h], [rt - 0.003, 0.016], [r, 0.003]], 56); if (d.tip === 'slash') { const P = g.attributes.position; for (let i = 0; i < P.count; i++) P.setY(i, P.getY(i) + (P.getY(i) / h) * P.getX(i) * 0.55); } this.add('tip', join([[g, mt]]), I); }
+      this.add('tip', join([[ring(r * 1.25, r * 1.02, 0.012, 30), seat(tipAt - d.tipLen * 0.6)]]), S); void rod; void TAU;
+      return { cv, L };
+    });
+    this.size();
+  }
+  size() { const b = new T.Box3().setFromObject(this.root); this.box = b.isEmpty() ? null : { c: b.getCenter(v3()), h: b.getSize(v3()).multiplyScalar(0.5) }; }
+}
+
+/** drag the knots, press a small plus to add one; double click takes one away */
+export class Editor {
+  constructor(view, pipes, change) { Object.assign(this, { view, pipes, change, on: false }); this.g = new T.Group(); view.scene.add(this.g); view.overlay = this.g; this.hit = null; this.lastTap = 0; }
+  open(ink) {
+    this.on = true; this.ink = ink; const v = this.view; v.grab = (e) => this.grab(e); v.drag = (e) => this.drag(e); v.drop = (e) => this.drop(e); v.hover = (e) => this.hover(e); v.target = null; this.ground(); this.knots(); this.aim();
+  }
+  close() { this.on = false; const v = this.view; v.grab = v.drag = v.drop = v.hover = null; v.target = null; this.wipe(this.g); v.el.style.cursor = ''; }
+  wipe(g) { if (g === this.g) this.k = null; g.traverse((o) => { o.geometry?.dispose(); o.material?.dispose?.(); }); g.clear(); }
+  aim() { const b = this.pipes.box; if (b) { const h = b.h.clone(); h.y = Math.max(h.y, 0.3); h.z = Math.max(h.z, 0.55); this.view.target = { c: b.c.clone(), h }; } }
+  ground() { // the car's wheels and tail as thin lines, for scale
+    this.wipe(this.g); const s = this.pipes.s, m = new T.LineBasicMaterial({ color: this.ink, transparent: true, opacity: 0.38 }), line = (p) => { const l = new T.Line(new T.BufferGeometry().setFromPoints(p.map((q) => v3(...fromCar(s, q)))), m); this.g.add(l); }; if (s.pro === 'air') return;
+    const wb = s.pro === 'truck' ? 2.4 : 1.32, tw = s.pro === 'truck' ? 1.05 : 0.79, R = s.c.wheel_radius || 0.33;
+    for (const x of [-tw, tw]) for (const y of [-wb, wb]) for (const q of [0, 0.22]) line(Array.from({ length: 41 }, (_, i) => [x - Math.sign(x) * q * (q ? 1 : 0), y + R * Math.cos(i / 40 * TAU), R + R * Math.sin(i / 40 * TAU)]));
+    if (s.pro === 'car') { const w = 0.92; for (const z of [0.28, 0.62]) line([[-w, -1.72, z], [-w + 0.05, -2.02, z], [-w + 0.28, -2.17, z], [0, -2.2, z], [w - 0.28, -2.17, z], [w - 0.05, -2.02, z], [w, -1.72, z]]); for (const q of [-1, 1]) { line([[q * (w - 0.28), -2.17, 0.28], [q * (w - 0.28), -2.17, 0.62]]); line([[q * w, -0.95, 0.24], [q * w, 0.95, 0.24]]); } } line([[-1.1, -2.2, 0], [1.1, -2.2, 0], [1.1, 2.1, 0], [-1.1, 2.1, 0], [-1.1, -2.2, 0]]);
+  }
+  knots() {
+    if (this.k) { this.wipe(this.k); this.g.remove(this.k); } this.k = new T.Group(); this.g.add(this.k); const d = this.pipes.d, rr = d.bore / 2000 * 0.62 + 0.014;
+    d.paths.forEach((p, pi) => { p.forEach((q, i) => { if (!i) return; const o = new T.Mesh(new T.SphereGeometry(rr, 20, 14), new T.MeshBasicMaterial({ color: i === p.length - 1 ? 0xffd23a : 0xffffff, transparent: true, opacity: 0.95, depthTest: false })); o.position.set(...q); o.renderOrder = 5; o.userData = { pi, i, kind: 'knot' }; this.k.add(o); });
+      if (p.length < 12) for (let i = 0; i < p.length - 1; i++) { const a = v3(...p[i]), b = v3(...p[i + 1]); if (a.distanceTo(b) < 0.16) continue; const o = new T.Mesh(new T.SphereGeometry(rr * 0.52, 14, 10), new T.MeshBasicMaterial({ color: 0x2fa8ff, transparent: true, opacity: 0.9, depthTest: false })), cv = curve(p); o.position.copy(cv.getPoint((i + 0.5) / (p.length - 1))); o.renderOrder = 5; o.userData = { pi, i, kind: 'plus' }; this.k.add(o); } });
+  }
+  find(e) { const r = this.view.el.getBoundingClientRect(), x = e.clientX - r.left, y = e.clientY - r.top, reach = e.pointerType === 'touch' ? 30 : 18; let best = null; this.view.cam.updateMatrixWorld(); for (const o of this.k.children) { const q = o.position.clone().project(this.view.cam), d = Math.hypot((q.x + 1) / 2 * r.width - x, (1 - q.y) / 2 * r.height - y) + (o.userData.kind === 'plus' ? 5 : 0); if (d < reach && (!best || d < best.d)) best = { d, o }; } return best?.o; }
+  hover(e) { this.view.el.style.cursor = this.find(e) ? 'grab' : ''; }
+  grab(e) {
+    const o = this.find(e); if (!o) return false; const d = this.pipes.d, { pi, i, kind } = o.userData, now = performance.now(); this.view.el.setPointerCapture?.(e.pointerId);
+    if (kind === 'knot' && this.last === pi + ':' + i && now - this.lastTap < 350 && d.paths[pi].length > 3 && i < d.paths[pi].length - 1) { for (const q of this.twins(pi)) d.paths[q].splice(i, 1); this.last = null; this.redo(true); return true; } this.last = pi + ':' + i; this.lastTap = now;
+    let n = i; if (kind === 'plus') { const mid = o.position.toArray(); for (const q of this.twins(pi)) d.paths[q].splice(i + 1, 0, q === pi ? mid : [mid[0], mid[1], -mid[2]]); n = i + 1; }
+    const p = v3(...d.paths[pi][n]), nrm = this.view.cam.getWorldDirection(v3()); this.hit = { pi, i: n, id: e.pointerId, plane: new T.Plane().setFromNormalAndCoplanarPoint(nrm, p) }; const g = this.view.ray(e.clientX, e.clientY).ray.intersectPlane(this.hit.plane, v3()); this.hit.off = p.clone().sub(g || p); this.redo(false); this.view.el.style.cursor = 'grabbing'; return true;
+  }
+  /** the other pipe follows when both are drawn alike */
+  twins(pi) { const d = this.pipes.d; return d.mirror && d.paths.length === 2 && d.paths[0].length === d.paths[1].length ? [pi, 1 - pi] : [pi]; }
+  drag(e) {
+    const h = this.hit; if (!h || h.id !== e.pointerId) return false; const g = this.view.ray(e.clientX, e.clientY).ray.intersectPlane(h.plane, v3()); if (!g) return true; g.add(h.off); const d = this.pipes.d, s = this.pipes.s, [ey, eh] = where(s), r = d.bore / 2000;
+    g.y = clamp(g.y, -eh + r + 0.05, s.pro === 'truck' ? 3 : 1.15 - eh + 0.3); g.z = clamp(g.z, -1.15, 1.15); g.x = clamp(g.x, s.start[0].p.x - 0.6, ey + 2.6); for (const q of this.twins(h.pi)) d.paths[q][h.i] = [g.x, g.y, q === h.pi ? g.z : -g.z].map((v) => Math.round(v * 1000) / 1000);
+    d.name = 'own'; const now = performance.now(); if (now - (this.t || 0) > 40) { this.t = now; this.redo(false); } return true;
+  }
+  drop(e) { if (!this.hit || this.hit.id !== e.pointerId) return false; this.hit = null; this.view.el.style.cursor = ''; this.redo(true); return true; }
+  redo(done) { const d = this.pipes.d; if (d.name === 'stock') d.name = 'own'; this.pipes.build(this.pipes.s, d); this.view.skin(); this.knots(); if (done) { this.aim(); this.change(d); } }
+}
+void ghost;

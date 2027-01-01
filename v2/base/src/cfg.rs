@@ -39,6 +39,8 @@ macro_rules! cfg {
             pub gear_ratios: Vec<f64>,
             /// None = decide from the compression ratio (see `is_diesel`)
             pub diesel: Option<bool>,
+            /// the player's own pipes (design.rs); None = the car's
+            pub exhaust_design: Option<crate::design::Design>,
             $(pub $n: f64,)* $(pub $b: bool,)* $(pub $t: String,)*
         }
         impl Cfg {
@@ -66,11 +68,16 @@ macro_rules! cfg {
                         .map(|a| a.iter().filter_map(|v| v.num()).collect())
                         .unwrap_or_else(|| vec![3.45, 2.10, 1.42, 1.03, 0.82]),
                     diesel: j.get("diesel").and_then(|v| v.boolean()),
+                    exhaust_design: None,
                     $($n: j.get(stringify!($n)).and_then(|v| v.num()).unwrap_or($nd),)*
                     $($b: j.get(stringify!($b)).and_then(|v| v.boolean()).unwrap_or($bd),)*
                     $($t: j.get(stringify!($t)).and_then(|v| v.str()).unwrap_or($td).to_string(),)*
                 };
                 c.as_built();
+                c.exhaust_design = match j.get("exhaust_design") {
+                    None | Some(Json::Null) => None,
+                    Some(d) => Some(crate::design::Design::from_json(d, c.has_cat).map_err(|e| format!("exhaust_design: {e}"))?),
+                };
                 Ok(c)
             }
         }

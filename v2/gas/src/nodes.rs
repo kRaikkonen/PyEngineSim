@@ -57,6 +57,10 @@ impl Branch {
         self.i = i;
         self.v_l = p - self.r * self.thick.v * i - self.v_c;
     }
+    /// flow into it
+    pub fn flow(&self) -> f64 {
+        self.i
+    }
     /// mass stored above ambient (kg)
     pub fn stored(&self) -> f64 {
         self.v_c * self.c.v + self.half_t * self.i
@@ -627,6 +631,8 @@ pub struct Mouth {
     dir_a: f64,
     dir: f64,
     turb: Option<FlowNoise>,
+    /// pressure its jet keeps, where some of the gas left before the mouth
+    pub hush: f64,
     /// U^4 rho sqrt(A) / c0^2 x sqrt(K / 4 pi) as a factor on m^4, gliding
     jet_k: Glide,
     /// flow at the speed of sound: no pipe blows faster than that
@@ -668,6 +674,7 @@ impl Mouth {
             dir_a: 1.0 - (-2.0 * 343.0 / radius / sr).exp(),
             dir: 0.0,
             turb: None,
+            hush: 1.0,
             jet_k: Glide::new(0.0),
             most: 0.0,
             jet: 0.0,
@@ -704,7 +711,7 @@ impl Mouth {
             let v = pow_fast((u / 343.0).min(1.5), 3.5);
             let w = 3.0 * v / (0.6 + v) - 1.0;
             // p(1 m) = sqrt(W rho0 c0 / 4 pi)
-            let k = (JET_K / (4.0 * PI)).sqrt() * RHO_AIR * pow_fast(thin, (-0.5 * w) as f32) * area.sqrt() / (343.0f64.powi(2) * (rho * area).powi(4));
+            let k = self.hush * (JET_K / (4.0 * PI)).sqrt() * RHO_AIR * pow_fast(thin, (-0.5 * w) as f32) * area.sqrt() / (343.0f64.powi(2) * (rho * area).powi(4));
             self.jet_k.aim(k, n);
             self.most = rho * area * (1.33 * P_ATM / (rho * self.heavy)).sqrt();
         }

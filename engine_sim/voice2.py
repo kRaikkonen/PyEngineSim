@@ -25,7 +25,7 @@ import threading
 
 import numpy as np
 
-ABI = 1
+ABI = 2
 VIEWS = {"chase": 0, "cabin": 1, "cockpit": 1, "bay": 2}
 LAYERS = ("exhaust", "intake", "metal", "boost")
 FADE = 0.25                             # s, from the classic voice and back
@@ -41,7 +41,9 @@ class Status(C.Structure):
                 ("shaft_rpm", C.c_float * 4), ("afterfire", C.c_float), ("throttle", C.c_float),
                 ("exhaust_valve", C.c_float), ("gain_db", C.c_float), ("trim_db", C.c_float),
                 ("spl_db", C.c_float), ("faults", C.c_float), ("crank_deg", C.c_float),
-                ("mouths", C.c_float)]
+                ("mouths", C.c_float), ("cam_profile", C.c_float),
+                ("intake_advance_deg", C.c_float), ("exhaust_retard_deg", C.c_float),
+                ("limiting", C.c_float), ("cranking", C.c_float)]
 
 
 def _candidates():
@@ -83,6 +85,8 @@ def _load():
                 ("v2_destroy", None, [h]),
                 ("v2_set_drive", None, [h, f, f, i, f, f, i, i, f]),
                 ("v2_set_view", None, [h, i]),
+                ("v2_set_place", None, [h, i]),
+                ("v2_scope", i, [h, h, i]),
                 ("v2_set_layer_gain", None, [h, i, f]),
                 ("v2_set_volume", None, [h, f]),
                 ("v2_set_open", None, [h, i]),

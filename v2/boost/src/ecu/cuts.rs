@@ -101,6 +101,8 @@ pub struct ShiftCut {
     t: f64,
     after: f64,
     dt: f64,
+    /// revs when the cut began
+    from: f64,
 }
 
 impl ShiftCut {
@@ -112,12 +114,23 @@ impl ShiftCut {
             "manual" | "aircraft" => ShiftStyle::Foot,
             _ => ShiftStyle::Overlap,
         };
-        ShiftCut { style, t: 0.0, after: 9.0, dt: 1.0 / sr }
+        ShiftCut { style, t: 0.0, after: 9.0, dt: 1.0 / sr, from: 0.0 }
+    }
+
+    /// Is the cut the caller's rev limiter?  If he does not say so: one that
+    /// begins within 7 % of the redline and by which the revs have not come
+    /// down 2 % after 25 ms is no gear change.
+    #[inline]
+    pub fn limits(&self, cut: bool, rpm: f64, redline: f64) -> bool {
+        cut && self.t > 0.025 && self.from > 0.93 * redline && rpm > 0.98 * self.from
     }
 
     #[inline]
-    pub fn step(&mut self, cut: bool) -> ShiftDemand {
+    pub fn step(&mut self, cut: bool, rpm: f64) -> ShiftDemand {
         if cut {
+            if self.t == 0.0 {
+                self.from = rpm;
+            }
             self.t += self.dt;
             self.after = 0.0;
         } else {

@@ -249,10 +249,30 @@ impl Shells {
             bent: 1.0,
         };
         let header_skin = 2.0 * PI * r.r * r.len * rig.ports as f64;
+        let drawn = cfg.exhaust_design.as_ref().filter(|_| !rig.stubs);
         let pipes = (cfg.exhaust_channels.round() as usize).clamp(1, 2).min(rig.collectors.len().max(1));
         let runs = if rig.stubs { 0 } else { pipes };
         let run_len = (cfg.exhaust_total_m - cfg.exhaust_primary_m).max(0.3);
         let pipe = Tube { mat: mat.hot(350.0), h: if cast { usual * 1e-3 } else { gauge }, r: cfg.exhaust_radius_m.max(0.015), len: run_len, inside: sound(800.0), bent: 1.0 };
+        // the player's own pipe: length, bore, sheet and metal
+        let runs = drawn.map_or(runs, |d| d.paths.len());
+        let run_len = drawn.map_or(run_len, |d| d.paths.iter().map(|p| p.length()).sum::<f64>() / runs as f64);
+        let (pipe_mat, pipe) = match drawn {
+            None => (mat, pipe),
+            Some(d) => {
+                let m = Material::exhaust(&d.material).0;
+                (m, Tube { mat: m.hot(350.0), h: d.wall, r: d.radius, len: run_len, ..pipe })
+            }
+        };
+        // the largest can: gas volume, wool in it
+        let can = match drawn {
+            None => (cfg.muffler_volume_m3, cfg.muffler_type == "absorptive"),
+            Some(d) => d
+                .boxes
+                .iter()
+                .map(|b| (PI / 4.0 * b.diameter * b.diameter * b.length, b.kind == v2_base::design::BoxType::Perforated))
+                .fold((0.0, false), |a, b| if b.0 > a.0 { b } else { a }),
+        };
         let hp = [
             Monopole::new(sphere_radius(header_skin.max(0.02)), sr),
             Monopole::new(sphere_radius((2.0 * PI * pipe.r * pipe.len).max(0.05)), sr),
@@ -303,11 +323,13 @@ impl Shells {
         // A flex joint lets the engine move without the pipe; without one the
         // downpipe passes nearly everything.
         let through = if cfg.flex_pipe || cfg.is_turbo() { 0.12 } else { 0.5 };
+        // a pipe split in two hears the one in front of it
+        let feed = |c: usize| c.min(rig.collectors.len().max(1) - 1);
         for c in 0..runs {
             let t = Tube { len: pipe.len * (1.0 + 0.05 * rng.white() as f64), ..pipe };
             // long spans: many bending modes, the low ones felt on the hangers
             let side = [0.7 / runs as f64, 0.0];
-            tube_modes(&mut b, t, &[1, 2, 3, 4], &[], PIPE + c, &[(FRONT, through)], (1, &hp[1]), side, rng);
+            tube_modes(&mut b, t, &[1, 2, 3, 4], &[], PIPE + feed(c), &[(FRONT, through)], (1, &hp[1]), side, rng);
             // The section's own modes stop at every bend, bracket and weld,
             // some 40-80 cm apart, and each length has its own: front pipe,
             // catalyst's ends, link pipe and tail are not of one bore (+-15 %)
@@ -320,19 +342,19 @@ impl Shells {
                     bent: if i % 2 == 1 { 1.5 + 0.3 * rng.white() as f64 } else { 1.0 },
                     ..t
                 };
-                tube_modes(&mut b, t, &[], &[(2, 1), (2, 2)], PIPE + c, &[], (1, &hp[1]), side, rng);
+                tube_modes(&mut b, t, &[], &[(2, 1), (2, 2)], PIPE + feed(c), &[], (1, &hp[1]), side, rng);
             }
         }
         // Silencer: an oval can L ~ 2 D, its flats carry the pressure; outer
         // skin 1.0-1.2 mm (titanium 0.8), packing or a second wrap damps it.
-        if runs > 0 && cfg.muffler_volume_m3 > 2e-4 {
-            let d = (cfg.muffler_volume_m3 / (2.0 * PI / 4.0)).cbrt().clamp(0.08, 0.40);
+        if runs > 0 && can.0 > 2e-4 {
+            let d = (can.0 / (2.0 * PI / 4.0)).cbrt().clamp(0.08, 0.40);
             let (a, w) = (2.0 * d, 1.1 * d);
-            let h = if mat.rho < 5000.0 { 0.9e-3 } else { 1.2e-3 };
-            let hot = mat.hot(250.0);
+            let h = if pipe_mat.rho < 5000.0 { 0.9e-3 } else { 1.2e-3 };
+            let hot = pipe_mat.hot(250.0);
             // glass packing pressed against the skin (0.06-0.2); an empty can
             // has its seams, spot welds and baffles (0.03-0.06)
-            let eta = if cfg.muffler_type == "absorptive" { 0.11 } else { 0.045 };
+            let eta = if can.1 { 0.11 } else { 0.045 };
             for face in 0..2 {
                 // the second face, but for the seam and the brackets on it, is
                 // the first one's twin; its top two add nothing
@@ -376,8 +398,8 @@ impl Shells {
         // 5-8 kg/m of pipe, catalyst and a silencer that weighs with its size
         let line = 2.0 * PI * pipe.r * pipe.h * pipe.mat.rho;
         let mass = (runs.max(1) as f64 * line * run_len * 1.4
-            + if cfg.has_cat { 6.0 } else { 0.0 }
-            + 900.0 * cfg.muffler_volume_m3.min(0.03) * (pipe.mat.rho / 7850.0))
+            + if drawn.map_or(cfg.has_cat, |d| d.cat) { 6.0 } else { 0.0 }
+            + 900.0 * can.0.min(0.03) * (pipe.mat.rho / 7850.0))
             .max(3.0);
         // hung for 12 Hz (8-15 usual); a single-seater's pipes are braced
         let w = 2.0 * PI * if size.stressed { 45.0 } else { 12.0 };
@@ -403,7 +425,7 @@ impl Shells {
             // 17e-6 per kelvin for stainless, half of that for titanium; a
             // tenth of the length's growth has to go through a joint, the rest
             // is taken by the bends
-            grow: [r.len, run_len].map(|l| 0.1 * l * if mat.rho < 5000.0 { 9e-6 } else { 17e-6 } * rig.ports.min(6) as f64),
+            grow: [(r.len, mat), (run_len, pipe_mat)].map(|(l, mat)| 0.1 * l * if mat.rho < 5000.0 { 9e-6 } else { 17e-6 } * rig.ports.min(6) as f64),
             full: full.max(1e-3),
             dt: Heat::EVERY as f64 / sr,
             wait: 0,

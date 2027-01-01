@@ -3,6 +3,7 @@
 
 pub mod bus;
 pub mod cfg;
+pub mod design;
 pub mod dsp;
 pub mod json;
 pub mod rig;

@@ -364,6 +364,14 @@ impl Gas {
     pub fn trapped(&self, chamber: usize) -> (f64, f64) {
         (self.units[chamber].chamber.residual, self.units[chamber].chamber.trapped_air)
     }
+    /// Peak valve lift, exhaust and intake (mm).
+    pub fn lift_mm(&self) -> [f64; 2] {
+        self.train.lift_mm
+    }
+    /// Exhaust cam later, intake cam earlier than parked (crank deg).
+    pub fn cams_turned(&self, vvt: f64) -> [f64; 2] {
+        self.train.turned(vvt)
+    }
     pub fn chambers(&self) -> usize {
         self.units.len()
     }

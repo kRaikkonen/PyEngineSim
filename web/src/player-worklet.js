@@ -1,6 +1,6 @@
 // Plays what the worker renders.  Keeps a short store and asks for more in time;
-// if it ever runs dry, the store grows.
-const BLOCK = 256;
+// if it runs dry, the store grows, and shrinks again after a while without trouble.
+const BLOCK = 128, FIRST = 0.024, MOST = 0.16;
 class Player extends AudioWorkletProcessor {
   constructor() {
     super();
@@ -8,13 +8,13 @@ class Player extends AudioWorkletProcessor {
     this.at = 0;
     this.have = 0;
     this.asked = 0;
-    this.target = 0.040 * sampleRate;
+    this.target = FIRST * sampleRate; this.calm = 0; this.old = 0;
     this.gain = 0;
     this.dry = 0;
     this.last = [0, 0];
     this.port.onmessage = ({ data }) => {
       this.source = data.port;
-      this.source.onmessage = (e) => { this.store.push(e.data); this.have += BLOCK; this.asked -= BLOCK; };
+      this.source.onmessage = (e) => { if (e.data === 'new') { this.old = 0; return; } this.store.push(e.data); this.have += BLOCK; this.asked -= BLOCK; };
     };
   }
   process(_, [out]) {
@@ -23,8 +23,7 @@ class Player extends AudioWorkletProcessor {
       const b = this.store[0];
       if (!b) {
         // dry: glide to silence instead of a click
-        if (this.gain > 0 && i === 0) this.dry++;
-        this.gain = 0;
+        if (this.gain > 0) { this.gain = 0; if (this.old > 1.5 * sampleRate) this.dry++; }
         l[i] = this.last[0] *= 0.98;
         r[i] = this.last[1] *= 0.98;
         continue;
@@ -36,8 +35,10 @@ class Player extends AudioWorkletProcessor {
       this.have--;
       if (this.at >= b.length) { this.store.shift(); this.at = 0; }
     }
+    this.old += n; this.calm += n;
+    if (this.calm > 12 * sampleRate && this.target > FIRST * sampleRate) { this.target = Math.max(this.target * 0.85, FIRST * sampleRate); this.calm = 6 * sampleRate; }
     if (this.dry) {
-      this.target = Math.min(this.target * 1.4, 0.2 * sampleRate);
+      this.target = Math.min(this.target * 1.35, MOST * sampleRate); this.calm = 0;
       this.port.postMessage({ dry: this.dry, store: this.target / sampleRate });
       this.dry = 0;
     }

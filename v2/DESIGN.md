@@ -112,6 +112,18 @@ The engine bay of a road car is a space (`voice/src/bay.rs`): block, header and
 manifold walls sound into a box with modes, absorption and six openings, and are
 heard through those; the cabin's bulkhead stands in the same field.
 
+Round the car stands a place (`voice/src/place.rs`, `v2_set_place`): open road,
+street (default), road tunnel, underground car park.  Early returns from the walls'
+geometry, then a 16-line feedback network with Sabine and air absorption.  The
+direct sound and the playback curve are the same in all four.
+`v2_scope` gives the last 720 deg of cylinder 0 for a page that draws the engine.
+
+### The player's own exhaust
+cfg `exhaust_design` (`base/src/design.rs` reads and checks it, `gas/src/design.rs`
+builds it, `metal/src/exhaust.rs` its walls).  Absent: the car's own, to the bit.
+Ignored where there is no tail pipe (stub exhausts).  Playback stays calibrated on
+the car as built, so louder is louder until the ceiling takes over.
+
 ## 3. Budget
 One core of the desktop (i9-13900K), V12, 48 kHz, release build:
 gas ≤ 12 %, metal ≤ 6 %, boost + ecu ≤ 2 %, voice ≤ 3 % of real time.

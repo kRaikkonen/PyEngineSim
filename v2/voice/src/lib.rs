@@ -12,6 +12,8 @@ pub mod crank;
 pub mod faces;
 pub mod listener;
 pub mod master;
+pub mod place;
+pub mod scope;
 pub mod ride;
 pub mod scene;
 pub mod shape;
@@ -28,6 +30,7 @@ use track::Track;
 use v2_base::{Bus, Cfg, Drive, Rig};
 use v2_boost::{Boost, Ecu};
 use v2_gas::Gas;
+use scope::Scope;
 use v2_metal::Metal;
 
 /// Where the ear is.
@@ -95,12 +98,16 @@ pub struct Voice {
     /// samples since a charge went into the exhaust unlit
     unlit: u32,
     clock: usize,
+    scope: Scope,
 }
 
 impl Voice {
     pub fn new(cfg: &Cfg, sr: f64) -> Voice {
         let rig = Rig::new(cfg);
-        let cal = Calibration::run(cfg, &rig, sr);
+        // levels are the car's as it was built: a louder exhaust is a louder one
+        let mut stock = cfg.clone();
+        stock.exhaust_design = None;
+        let cal = Calibration::run(&stock, &Rig::new(&stock), sr);
         Voice::with(cfg, rig, Some(cal), sr)
     }
     /// With the result of an earlier silent run (it hardly depends on the rate).
@@ -116,16 +123,19 @@ impl Voice {
     pub fn in_pascal(cfg: &Cfg, sr: f64) -> Voice {
         let mut v = Voice::uncalibrated(cfg, sr);
         v.master = Master::flat(cfg, sr);
+        v.listener.start_in(0);
         v
     }
     fn with(cfg: &Cfg, rig: Rig, calibration: Option<Calibration>, sr: f64) -> Voice {
+        let mut listener = Listener::new(cfg, &rig, sr);
+        listener.start_in(place::DEFAULT);
         Voice {
             core: Core::new(cfg, &rig, sr),
             drive: Drive::default(),
-            rpm: Track::new(true, 0.010, sr),
-            pedal: Track::new(false, 0.008, sr),
+            rpm: Track::new(true, 0.003, sr),
+            pedal: Track::new(false, 0.002, sr),
             speed: Track::new(true, 0.020, sr),
-            listener: Listener::new(cfg, &rig, sr),
+            listener,
             master: Master::new(cfg, calibration.as_ref(), sr),
             cfg: cfg.clone(),
             rig,
@@ -135,6 +145,7 @@ impl Voice {
             faults: 0,
             unlit: u32::MAX,
             clock: 0,
+            scope: Scope::default(),
         }
     }
 
@@ -156,6 +167,19 @@ impl Voice {
     }
     pub fn set_view(&mut self, v: View) {
         self.listener.set_view(v);
+    }
+    /// What stands round the car: 0 the open road, 1 a street between houses (a
+    /// new voice's), 2 a road tunnel, 3 an underground car park.  Fades over
+    /// 0.15 s; the direct sound is the same in all of them.
+    pub fn set_place(&mut self, place: usize) {
+        // nothing has been heard yet: no need to fade
+        if self.clock == 0 {
+            self.listener.start_in(place);
+        }
+        self.listener.set_place(place);
+    }
+    pub fn place(&self) -> usize {
+        self.listener.place()
     }
     /// Playback gain of one part (scene::EXHAUST ..), dB.  0 = as physics has it.
     pub fn set_layer_gain(&mut self, layer: usize, db: f32) {
@@ -205,6 +229,7 @@ impl Voice {
         };
         self.core.step(d);
         let b = &self.core.bus;
+        self.scope.step(b, &self.core.gas);
         // one cylinder is looked at per sample; a command lasts a whole cycle
         self.unlit = self.unlit.saturating_add(1);
         self.clock = self.clock.wrapping_add(1);
@@ -242,6 +267,20 @@ impl Voice {
     }
     pub fn bus(&self) -> &Bus {
         &self.core.bus
+    }
+    /// The last two turns of the crank, by the angle of cylinder 0.
+    pub fn scope(&self) -> &Scope {
+        &self.scope
+    }
+    /// Exhaust cam later, intake cam earlier than parked (crank deg).
+    pub fn cams_turned(&self) -> [f64; 2] {
+        self.core.gas.cams_turned(self.core.bus.ecu.vvt as f64)
+    }
+    pub fn limiting(&self) -> bool {
+        self.core.ecu.limiting()
+    }
+    pub fn cranking(&self) -> bool {
+        self.core.ecu.cranking()
     }
     pub fn faults(&self) -> u32 {
         self.faults

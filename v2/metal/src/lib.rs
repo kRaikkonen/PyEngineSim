@@ -5,6 +5,7 @@
 //!             impacts.rs   piston slap, valves, injectors, chain
 //!             chamber.rs   the charge sloshing when it burns too fast
 //!             drives.rs    gear teeth, pumps, starter, shift clunk
+//!             belt.rs      alternator, cooling fan
 //! STRUCTURES  casting.rs   block, head, crank: the modes they excite
 //!             covers.rs    cam covers, sump, front cover, intake shell
 //!             exhaust.rs   header tubes, pipe, silencer, shield, hangers
@@ -16,6 +17,7 @@
 //! size.rs holds what the cfg leaves unsaid, material.rs the elastic data,
 //! modal.rs the resonator bank, pulse.rs the shape of a knock.
 
+mod belt;
 mod casting;
 mod chamber;
 mod covers;
@@ -41,6 +43,7 @@ pub struct Metal {
     crank: crank::Crank,
     impacts: impacts::Impacts,
     drives: drives::Drives,
+    belt: belt::Belt,
     chambers: chamber::Chambers,
     knocks: pulse::Knocks,
     ports: Inputs,
@@ -101,6 +104,7 @@ impl Metal {
             n: rig.n,
             impacts: impacts::Impacts::new(cfg, rig, &size, &mass, sr, &mut rng),
             drives: drives::Drives::new(cfg, rig, &size, sr, &mut rng),
+            belt: belt::Belt::new(cfg, rig, sr),
             chambers: chamber::Chambers::new(cfg, sr),
             knocks: pulse::Knocks::new(sr),
             force: vec![0.0; ports.count() + 3],
@@ -202,9 +206,11 @@ impl Metal {
         let (header, pipe, hanger) = self.shells.step(bus, &self.port_of, v, felt.outlet, ticks);
         let case = self.gearcase.step(teeth.gearbox, knock, teeth.axle, v[At::Rear as usize]);
 
+        let belt = self.belt.step(bus);
         let out = &mut bus.metal;
-        out.block = self.dipole.run(rigid + v[DIPOLE]) + self.monopole.run(v[MONOPOLE]) + cover.iter().sum::<f32>();
+        out.block = self.dipole.run(rigid + v[DIPOLE]) + self.monopole.run(v[MONOPOLE]) + cover.iter().sum::<f32>() + belt;
         out.face = std::array::from_fn(|i| self.sides[i].run(v[FACE + i]) + cover[i]);
+        out.face[v2_base::bus::FRONT] += belt;
         out.header_shell = header;
         out.pipe_shell = pipe;
         out.intake_shell = intake;

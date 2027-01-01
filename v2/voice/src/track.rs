@@ -5,7 +5,7 @@
 //! critically damped second-order tracker that also carries the RATE at which
 //! the updates have been moving, and keeps going at that rate until the next
 //! one arrives: a steady climb is followed with no lag and no stairs, a step
-//! is rounded over some 40 ms.
+//! is rounded over some 10-25 ms, as the updates are quick or slow.
 
 #[derive(Clone, Copy, Debug)]
 pub struct Track {
@@ -55,8 +55,10 @@ impl Track {
             return;
         }
         if self.since > REST {
+            // how often this caller's numbers move is remembered: one that
+            // writes every audio block is not waited for as a slow one
             self.inc = 0.0;
-            self.every = 1.0 / 60.0;
+            self.every = self.every.min(1.0 / 60.0);
             self.run = 0;
         } else {
             // increment and interval averaged alike, so that a 60 Hz movement
@@ -88,7 +90,10 @@ impl Track {
                 self.inc = 0.0;
             }
         }
-        let wn = 1.0 / self.quick.max(0.45 * self.every).min(0.05);
+        // what moves on (rpm) is smoothed over the stairs of its updates; a pedal
+        // has the throttle plate behind it, which does that
+        let stairs = if self.ahead { 0.45 } else { 0.15 };
+        let wn = 1.0 / self.quick.max(stairs * self.every).min(0.05);
         self.v += self.dt * (wn * wn * (goal - self.x) + 2.0 * wn * (rate - self.v));
         self.x += self.dt * self.v;
         self.x
@@ -107,7 +112,7 @@ mod tests {
     /// `poll` Hz.
     fn ramp(phys: f64, poll: f64) -> (f64, f64) {
         let sr = 48_000.0;
-        let mut t = Track::new(true, 0.010, sr);
+        let mut t = Track::new(true, 0.003, sr);
         let truth = |s: f64| 2000.0 + 4000.0 * s;
         t.set(2000.0);
         let (mut next, mut worst) = (0.0, 0.0f64);
@@ -148,7 +153,7 @@ mod tests {
     #[test]
     fn a_step_arrives_and_stays() {
         let sr = 48_000.0;
-        let mut t = Track::new(true, 0.010, sr);
+        let mut t = Track::new(true, 0.003, sr);
         t.set(1000.0);
         for _ in 0..4800 {
             t.step();

@@ -400,6 +400,7 @@ impl Ride {
             clutch: self.clutch as f32,
             ignition: self.ignition,
             cut: self.cut,
+            limit: false,
             coolant_c: 88.0,
         }
     }

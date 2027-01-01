@@ -676,13 +676,13 @@
     "starter_speed_rpm": 280.0,
     "exhaust_tone": 74.0,
     "gear_ratios": [
-      3.45,
-      2.06,
-      1.45,
-      1.09,
-      0.82
+      3.166,
+      1.882,
+      1.296,
+      0.972,
+      0.738
     ],
-    "final_drive": 4.44,
+    "final_drive": 4.444,
     "vehicle_mass": 1270.0,
     "wheel_radius": 0.31,
     "clutch_capacity": 480.0,
@@ -3138,7 +3138,7 @@
     "clutch_capacity": 600.0,
     "tire_mu": 1.05,
     "drag_cda": 0.0,
-    "gearbox_type": "single",
+    "gearbox_type": "manual",
     "exhaust_primary_m": 0.42,
     "exhaust_total_m": 1.6,
     "exhaust_radius_m": 0.023,
@@ -3365,12 +3365,14 @@
     "starter_speed_rpm": 280.0,
     "exhaust_tone": 52.0,
     "gear_ratios": [
-      2.97,
-      2.07,
-      1.43,
+      4.71,
+      3.14,
+      2.1,
+      1.67,
+      1.29,
       1.0,
       0.84,
-      0.57
+      0.67
     ],
     "final_drive": 2.62,
     "vehicle_mass": 2020.0,
@@ -6085,7 +6087,7 @@
     "clutch_capacity": 4000.0,
     "tire_mu": 1.05,
     "drag_cda": 0.0,
-    "gearbox_type": "manual",
+    "gearbox_type": "single",
     "exhaust_primary_m": 0.85,
     "exhaust_total_m": 2.6,
     "exhaust_radius_m": 0.044,
@@ -7710,13 +7712,13 @@
       0.84,
       0.67
     ],
-    "final_drive": 2.92,
+    "final_drive": 2.85,
     "vehicle_mass": 2280.0,
     "wheel_radius": 0.34,
     "clutch_capacity": 1100.0,
     "tire_mu": 1.05,
     "drag_cda": 0.0,
-    "gearbox_type": "dct",
+    "gearbox_type": "at",
     "exhaust_primary_m": 0.72,
     "exhaust_total_m": 2.4,
     "exhaust_radius_m": 0.029,
@@ -7841,7 +7843,7 @@
         "rod_length": 0.152,
         "compression_ratio": 10.5,
         "cycle_offset_deg": 0.0,
-        "bank_angle_deg": -52.5
+        "bank_angle_deg": -43.5
       },
       {
         "bore": 0.084,
@@ -7849,7 +7851,7 @@
         "rod_length": 0.152,
         "compression_ratio": 10.5,
         "cycle_offset_deg": 480.0,
-        "bank_angle_deg": -37.5
+        "bank_angle_deg": -28.5
       },
       {
         "bore": 0.084,
@@ -7857,7 +7859,7 @@
         "rod_length": 0.152,
         "compression_ratio": 10.5,
         "cycle_offset_deg": 240.0,
-        "bank_angle_deg": -52.5
+        "bank_angle_deg": -43.5
       },
       {
         "bore": 0.084,
@@ -7865,7 +7867,7 @@
         "rod_length": 0.152,
         "compression_ratio": 10.5,
         "cycle_offset_deg": 600.0,
-        "bank_angle_deg": -37.5
+        "bank_angle_deg": -28.5
       },
       {
         "bore": 0.084,
@@ -7873,7 +7875,7 @@
         "rod_length": 0.152,
         "compression_ratio": 10.5,
         "cycle_offset_deg": 120.0,
-        "bank_angle_deg": -52.5
+        "bank_angle_deg": -43.5
       },
       {
         "bore": 0.084,
@@ -7881,7 +7883,7 @@
         "rod_length": 0.152,
         "compression_ratio": 10.5,
         "cycle_offset_deg": 360.0,
-        "bank_angle_deg": -37.5
+        "bank_angle_deg": -28.5
       },
       {
         "bore": 0.084,
@@ -7889,7 +7891,7 @@
         "rod_length": 0.152,
         "compression_ratio": 10.5,
         "cycle_offset_deg": 420.0,
-        "bank_angle_deg": 37.5
+        "bank_angle_deg": 28.5
       },
       {
         "bore": 0.084,
@@ -7897,7 +7899,7 @@
         "rod_length": 0.152,
         "compression_ratio": 10.5,
         "cycle_offset_deg": 180.0,
-        "bank_angle_deg": 52.5
+        "bank_angle_deg": 43.5
       },
       {
         "bore": 0.084,
@@ -7905,7 +7907,7 @@
         "rod_length": 0.152,
         "compression_ratio": 10.5,
         "cycle_offset_deg": 660.0,
-        "bank_angle_deg": 37.5
+        "bank_angle_deg": 28.5
       },
       {
         "bore": 0.084,
@@ -7913,7 +7915,7 @@
         "rod_length": 0.152,
         "compression_ratio": 10.5,
         "cycle_offset_deg": 300.0,
-        "bank_angle_deg": 52.5
+        "bank_angle_deg": 43.5
       },
       {
         "bore": 0.084,
@@ -7921,7 +7923,7 @@
         "rod_length": 0.152,
         "compression_ratio": 10.5,
         "cycle_offset_deg": 540.0,
-        "bank_angle_deg": 37.5
+        "bank_angle_deg": 28.5
       },
       {
         "bore": 0.084,
@@ -7929,7 +7931,7 @@
         "rod_length": 0.152,
         "compression_ratio": 10.5,
         "cycle_offset_deg": 60.0,
-        "bank_angle_deg": 52.5
+        "bank_angle_deg": 43.5
       }
     ],
     "_derived": {
@@ -8919,7 +8921,7 @@
       0.57,
       0.48
     ],
-    "final_drive": 2.41,
+    "final_drive": 3.42,
     "vehicle_mass": 1500.0,
     "wheel_radius": 0.34,
     "clutch_capacity": 700.0,
@@ -9417,7 +9419,7 @@
       0.71,
       0.57
     ],
-    "final_drive": 3.09,
+    "final_drive": 3.9,
     "vehicle_mass": 1880.0,
     "wheel_radius": 0.34,
     "clutch_capacity": 650.0,
@@ -9650,14 +9652,14 @@
     "starter_speed_rpm": 280.0,
     "exhaust_tone": 58.0,
     "gear_ratios": [
-      3.59,
-      2.19,
-      1.41,
+      4.71,
+      3.14,
+      2.1,
+      1.67,
+      1.29,
       1.0,
-      0.83,
-      0.69,
-      0.58,
-      0.48
+      0.84,
+      0.67
     ],
     "final_drive": 2.62,
     "vehicle_mass": 1950.0,
@@ -10548,7 +10550,7 @@
         "rod_length": 0.152,
         "compression_ratio": 10.5,
         "cycle_offset_deg": 0.0,
-        "bank_angle_deg": -52.5
+        "bank_angle_deg": -43.5
       },
       {
         "bore": 0.084,
@@ -10556,7 +10558,7 @@
         "rod_length": 0.152,
         "compression_ratio": 10.5,
         "cycle_offset_deg": 480.0,
-        "bank_angle_deg": -37.5
+        "bank_angle_deg": -28.5
       },
       {
         "bore": 0.084,
@@ -10564,7 +10566,7 @@
         "rod_length": 0.152,
         "compression_ratio": 10.5,
         "cycle_offset_deg": 240.0,
-        "bank_angle_deg": -52.5
+        "bank_angle_deg": -43.5
       },
       {
         "bore": 0.084,
@@ -10572,7 +10574,7 @@
         "rod_length": 0.152,
         "compression_ratio": 10.5,
         "cycle_offset_deg": 600.0,
-        "bank_angle_deg": -37.5
+        "bank_angle_deg": -28.5
       },
       {
         "bore": 0.084,
@@ -10580,7 +10582,7 @@
         "rod_length": 0.152,
         "compression_ratio": 10.5,
         "cycle_offset_deg": 120.0,
-        "bank_angle_deg": -52.5
+        "bank_angle_deg": -43.5
       },
       {
         "bore": 0.084,
@@ -10588,7 +10590,7 @@
         "rod_length": 0.152,
         "compression_ratio": 10.5,
         "cycle_offset_deg": 360.0,
-        "bank_angle_deg": -37.5
+        "bank_angle_deg": -28.5
       },
       {
         "bore": 0.084,
@@ -10596,7 +10598,7 @@
         "rod_length": 0.152,
         "compression_ratio": 10.5,
         "cycle_offset_deg": 420.0,
-        "bank_angle_deg": 37.5
+        "bank_angle_deg": 28.5
       },
       {
         "bore": 0.084,
@@ -10604,7 +10606,7 @@
         "rod_length": 0.152,
         "compression_ratio": 10.5,
         "cycle_offset_deg": 180.0,
-        "bank_angle_deg": 52.5
+        "bank_angle_deg": 43.5
       },
       {
         "bore": 0.084,
@@ -10612,7 +10614,7 @@
         "rod_length": 0.152,
         "compression_ratio": 10.5,
         "cycle_offset_deg": 660.0,
-        "bank_angle_deg": 37.5
+        "bank_angle_deg": 28.5
       },
       {
         "bore": 0.084,
@@ -10620,7 +10622,7 @@
         "rod_length": 0.152,
         "compression_ratio": 10.5,
         "cycle_offset_deg": 300.0,
-        "bank_angle_deg": 52.5
+        "bank_angle_deg": 43.5
       },
       {
         "bore": 0.084,
@@ -10628,7 +10630,7 @@
         "rod_length": 0.152,
         "compression_ratio": 10.5,
         "cycle_offset_deg": 540.0,
-        "bank_angle_deg": 37.5
+        "bank_angle_deg": 28.5
       },
       {
         "bore": 0.084,
@@ -10636,7 +10638,7 @@
         "rod_length": 0.152,
         "compression_ratio": 10.5,
         "cycle_offset_deg": 60.0,
-        "bank_angle_deg": 52.5
+        "bank_angle_deg": 43.5
       }
     ],
     "_derived": {
@@ -11403,14 +11405,14 @@
     "starter_speed_rpm": 280.0,
     "exhaust_tone": 62.0,
     "gear_ratios": [
-      2.97,
-      2.07,
-      1.43,
+      2.29,
+      1.61,
+      1.21,
       1.0,
-      0.71,
-      0.57
+      0.82,
+      0.54
     ],
-    "final_drive": 3.27,
+    "final_drive": 3.73,
     "vehicle_mass": 1840.0,
     "wheel_radius": 0.34,
     "clutch_capacity": 850.0,
@@ -14052,13 +14054,14 @@
     "starter_speed_rpm": 280.0,
     "exhaust_tone": 100.0,
     "gear_ratios": [
-      3.27,
+      3.266,
       2.13,
-      1.52,
-      1.21,
-      0.97
+      1.517,
+      1.147,
+      0.921,
+      0.738
     ],
-    "final_drive": 4.76,
+    "final_drive": 4.764,
     "vehicle_mass": 1200.0,
     "wheel_radius": 0.31,
     "clutch_capacity": 280.0,
@@ -15434,16 +15437,16 @@
     "starter_speed_rpm": 240.0,
     "exhaust_tone": 48.0,
     "gear_ratios": [
-      3.97,
-      2.32,
-      1.52,
-      1.15,
-      0.86,
-      0.69,
-      0.63,
-      0.45,
-      0.39,
-      0.32
+      4.615,
+      2.919,
+      2.132,
+      1.773,
+      1.519,
+      1.277,
+      1.0,
+      0.851,
+      0.687,
+      0.632
     ],
     "final_drive": 3.55,
     "vehicle_mass": 4500.0,
@@ -15967,7 +15970,7 @@
     "clutch_capacity": 480.0,
     "tire_mu": 1.05,
     "drag_cda": 0.0,
-    "gearbox_type": "manual",
+    "gearbox_type": "single",
     "exhaust_primary_m": 0.5,
     "exhaust_total_m": 1.7,
     "exhaust_radius_m": 0.024,
@@ -16188,7 +16191,7 @@
     "clutch_capacity": 900.0,
     "tire_mu": 1.05,
     "drag_cda": 0.0,
-    "gearbox_type": "manual",
+    "gearbox_type": "single",
     "exhaust_primary_m": 0.5,
     "exhaust_total_m": 1.6,
     "exhaust_radius_m": 0.026,
@@ -17811,14 +17814,14 @@
     "starter_speed_rpm": 280.0,
     "exhaust_tone": 72.0,
     "gear_ratios": [
-      3.45,
-      2.06,
-      1.45,
-      1.09,
-      0.82,
-      0.65
+      3.636,
+      2.235,
+      1.59,
+      1.137,
+      0.891,
+      0.707
     ],
-    "final_drive": 4.44,
+    "final_drive": 3.9,
     "vehicle_mass": 1330.0,
     "wheel_radius": 0.31,
     "clutch_capacity": 480.0,
@@ -18683,15 +18686,15 @@
     "starter_speed_rpm": 280.0,
     "exhaust_tone": 80.0,
     "gear_ratios": [
-      3.91,
-      2.29,
-      1.65,
-      1.3,
-      1.08,
-      0.88,
-      0.62
+      3.75,
+      2.38,
+      1.72,
+      1.34,
+      1.11,
+      0.96,
+      0.84
     ],
-    "final_drive": 3.97,
+    "final_drive": 4.29,
     "vehicle_mass": 1435.0,
     "wheel_radius": 0.34,
     "clutch_capacity": 560.0,
@@ -18906,12 +18909,12 @@
     "starter_speed_rpm": 280.0,
     "exhaust_tone": 104.0,
     "gear_ratios": [
-      3.24,
-      2.19,
-      1.65,
-      1.29,
+      3.25,
+      2.23,
+      1.61,
+      1.24,
       1.0,
-      0.83
+      0.63
     ],
     "final_drive": 3.73,
     "vehicle_mass": 1650.0,
@@ -20081,7 +20084,7 @@
     "clutch_capacity": 900.0,
     "tire_mu": 1.05,
     "drag_cda": 0.0,
-    "gearbox_type": "manual",
+    "gearbox_type": "single",
     "exhaust_primary_m": 0.5,
     "exhaust_total_m": 1.7,
     "exhaust_radius_m": 0.027,
@@ -20302,7 +20305,7 @@
     "clutch_capacity": 520.0,
     "tire_mu": 1.05,
     "drag_cda": 0.0,
-    "gearbox_type": "manual",
+    "gearbox_type": "single",
     "exhaust_primary_m": 0.42,
     "exhaust_total_m": 1.5,
     "exhaust_radius_m": 0.027,
@@ -20752,22 +20755,26 @@
     "starter_speed_rpm": 200.0,
     "exhaust_tone": 44.0,
     "gear_ratios": [
-      6.0,
-      4.3,
-      3.1,
-      2.3,
-      1.7,
-      1.25,
-      1.0,
-      0.78
+      14.94,
+      11.73,
+      9.04,
+      7.09,
+      5.54,
+      4.35,
+      3.44,
+      2.7,
+      2.08,
+      1.63,
+      1.27,
+      1.0
     ],
-    "final_drive": 2.6,
+    "final_drive": 1.8,
     "vehicle_mass": 4500.0,
     "wheel_radius": 0.52,
     "clutch_capacity": 5000.0,
     "tire_mu": 1.05,
     "drag_cda": 0.0,
-    "gearbox_type": "manual",
+    "gearbox_type": "dct",
     "exhaust_primary_m": 0.85,
     "exhaust_total_m": 2.4,
     "exhaust_radius_m": 0.046,
@@ -22022,12 +22029,12 @@
     "starter_speed_rpm": 280.0,
     "exhaust_tone": 72.0,
     "gear_ratios": [
-      2.83,
-      1.96,
-      1.52,
-      1.2,
-      0.96,
-      0.74
+      3.23,
+      2.19,
+      1.71,
+      1.39,
+      1.16,
+      0.93
     ],
     "final_drive": 2.37,
     "vehicle_mass": 1140.0,
@@ -23935,7 +23942,7 @@
     "clutch_capacity": 720.0,
     "tire_mu": 1.05,
     "drag_cda": 0.0,
-    "gearbox_type": "manual",
+    "gearbox_type": "single",
     "exhaust_primary_m": 0.45,
     "exhaust_total_m": 1.4,
     "exhaust_radius_m": 0.024,
@@ -25154,18 +25161,18 @@
     "starter_speed_rpm": 280.0,
     "exhaust_tone": 76.0,
     "gear_ratios": [
-      4.69,
-      3.31,
-      2.1,
+      4.696,
+      2.985,
+      2.146,
+      1.769,
       1.52,
-      1.14,
-      0.86,
-      0.69,
-      0.64,
-      0.55,
-      0.43
+      1.275,
+      1.0,
+      0.854,
+      0.689,
+      0.636
     ],
-    "final_drive": 3.55,
+    "final_drive": 4.1,
     "vehicle_mass": 2540.0,
     "wheel_radius": 0.42,
     "clutch_capacity": 900.0,
@@ -26879,14 +26886,14 @@
     "starter_speed_rpm": 280.0,
     "exhaust_tone": 94.0,
     "gear_ratios": [
-      3.63,
-      2.18,
-      1.54,
-      1.18,
+      3.626,
+      2.2,
+      1.541,
+      1.213,
       1.0,
-      0.79
+      0.767
     ],
-    "final_drive": 4.08,
+    "final_drive": 3.692,
     "vehicle_mass": 1240.0,
     "wheel_radius": 0.31,
     "clutch_capacity": 360.0,
@@ -28611,15 +28618,14 @@
     "starter_speed_rpm": 240.0,
     "exhaust_tone": 50.0,
     "gear_ratios": [
-      3.83,
-      2.36,
-      1.52,
-      1.15,
-      0.86,
-      0.69,
-      0.58
+      3.742,
+      2.003,
+      1.343,
+      1.0,
+      0.773,
+      0.634
     ],
-    "final_drive": 3.69,
+    "final_drive": 3.916,
     "vehicle_mass": 3200.0,
     "wheel_radius": 0.43,
     "clutch_capacity": 1800.0,
@@ -28853,12 +28859,13 @@
     "exhaust_tone": 96.0,
     "gear_ratios": [
       3.0,
-      2.19,
-      1.69,
-      1.37,
-      1.14,
+      2.14,
+      1.66,
+      1.34,
+      1.11,
       0.95,
-      0.79
+      0.79,
+      0.66
     ],
     "final_drive": 3.31,
     "vehicle_mass": 1550.0,
@@ -29953,7 +29960,7 @@
     "clutch_capacity": 520.0,
     "tire_mu": 1.05,
     "drag_cda": 0.0,
-    "gearbox_type": "manual",
+    "gearbox_type": "single",
     "exhaust_primary_m": 0.5,
     "exhaust_total_m": 1.7,
     "exhaust_radius_m": 0.026,
@@ -31456,7 +31463,7 @@
     "clutch_capacity": 820.0,
     "tire_mu": 1.05,
     "drag_cda": 0.0,
-    "gearbox_type": "manual",
+    "gearbox_type": "single",
     "exhaust_primary_m": 0.8,
     "exhaust_total_m": 2.6,
     "exhaust_radius_m": 0.031,

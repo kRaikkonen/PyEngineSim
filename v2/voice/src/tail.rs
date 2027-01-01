@@ -93,7 +93,8 @@ pub struct Tail {
 impl Tail {
     /// `straight`: per ear the straight way's delay (samples) and gain.
     pub fn new(rig: &Rig, s: P3, radius: f64, straight: [(f64, f64); 2], sr: f64) -> Option<Tail> {
-        if rig.body != Body::Car {
+        // only round a mouth that ends at the back, and low
+        if rig.body != Body::Car || s[1] > -1.7 || s[2] > 0.75 || s[0].abs() > 1.0 {
             return None;
         }
         // the listener stands right of the middle: the two sides differ

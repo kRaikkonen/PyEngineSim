@@ -16,9 +16,11 @@
 <header>
   <button id="car" aria-haspopup="dialog"><b id="name">…</b><span id="spec"></span></button>
   <div id="views" role="group"></div>
-  <button id="mix" aria-haspopup="dialog"></button>
+  <div id="tools" role="group"></div>
 </header>
 <canvas id="revs" aria-hidden="true"></canvas>
+<div id="show" role="group"></div>
+<aside id="panel" hidden></aside>
 <section id="left">
   <div id="gear" aria-live="off">N</div>
   <div id="speed"><b>0</b> km/h</div>
@@ -26,6 +28,7 @@
   <button id="auto"></button>
 </section>
 <section id="mid">
+  <div id="lights"></div>
   <p id="boost"></p>
   <div class="row"><button id="key"></button><button id="demo"></button></div>
   <p id="hint"></p>

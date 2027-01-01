@@ -18,7 +18,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
 use v2_base::{Cfg, Drive};
 
 /// Bump when a signature or `V2Status` changes.
-pub const ABI: c_int = 1;
+pub const ABI: c_int = 2;
 
 pub struct V2Voice {
     voice: UnsafeCell<Voice>,
@@ -26,6 +26,7 @@ pub struct V2Voice {
     drive: [AtomicU32; 8],
     fresh: AtomicBool,
     view: AtomicU32,
+    place: AtomicU32,
     layer: [AtomicU32; LAYERS],
     volume: AtomicU32,
     open: AtomicBool,
@@ -35,7 +36,7 @@ pub struct V2Voice {
 }
 
 /// Numbers in `V2Status`, all f32.
-const STATUS: usize = 16;
+const STATUS: usize = 21;
 
 /// The state after the last block.  Every field is a float, so that no
 /// language has to think about padding.
@@ -62,6 +63,16 @@ pub struct V2Status {
     pub faults: c_float,
     pub crank_deg: c_float,
     pub mouths: c_float,
+    /// 0 the low lobe .. 1 the high one (VTEC, VarioCam, AVS), or the share of
+    /// full lift asked for (Valvetronic); 0 for a car with one lobe
+    pub cam_profile: c_float,
+    /// intake cam earlier, exhaust cam later than where they park, crank deg
+    pub intake_advance_deg: c_float,
+    pub exhaust_retard_deg: c_float,
+    /// 1 while the rev limiter, the voice's or the caller's, cuts
+    pub limiting: c_float,
+    /// 1 while the starter turns the engine
+    pub cranking: c_float,
 }
 
 thread_local! {
@@ -184,6 +195,7 @@ unsafe fn create(json: *const c_char, sample_rate: c_float, cal: Option<Calibrat
             drive: std::array::from_fn(|_| zero()),
             fresh: AtomicBool::new(false),
             view: zero(),
+            place: AtomicU32::new(crate::place::DEFAULT as u32),
             layer: std::array::from_fn(|_| zero()),
             volume: AtomicU32::new(1.0f32.to_bits()),
             open: AtomicBool::new(true),
@@ -205,8 +217,8 @@ pub unsafe extern "C" fn v2_destroy(v: *mut V2Voice) {
 
 /// The state of the world, as often as the caller has it (10-120 a second).
 /// rpm; pedal 0..1; gear (0 neutral, negative reverse); road speed in m/s;
-/// clutch 0 open .. 1 shut; ignition; a torque cut of the caller's own;
-/// coolant in deg C.
+/// clutch 0 open .. 1 shut; ignition; a torque cut of the caller's own (1 a gear
+/// change, 2 his rev limiter: cuts as this car's would); coolant in deg C.
 ///
 /// # Safety
 /// `v` must be a live voice.
@@ -217,7 +229,7 @@ pub unsafe extern "C" fn v2_set_drive(
 ) {
     if let Some(v) = unsafe { v.as_ref() } {
         for (a, x) in v.drive.iter().zip([
-            rpm, pedal, gear as f32, speed, clutch, (ignition != 0) as i32 as f32, (cut != 0) as i32 as f32, coolant_c,
+            rpm, pedal, gear as f32, speed, clutch, (ignition != 0) as i32 as f32, cut.clamp(0, 2) as f32, coolant_c,
         ]) {
             put(a, x);
         }
@@ -233,6 +245,19 @@ pub unsafe extern "C" fn v2_set_drive(
 pub unsafe extern "C" fn v2_set_view(v: *mut V2Voice, view: c_int) {
     if let Some(v) = unsafe { v.as_ref() } {
         v.view.store(view.clamp(0, 2) as u32, Relaxed);
+    }
+}
+
+/// What stands round the car: 0 the open road, 1 a street between houses (what a
+/// new voice starts in), 2 a road tunnel, 3 an underground car park.  Any time;
+/// fades over 0.15 s.
+///
+/// # Safety
+/// `v` must be a live voice.
+#[no_mangle]
+pub unsafe extern "C" fn v2_set_place(v: *mut V2Voice, place: c_int) {
+    if let Some(v) = unsafe { v.as_ref() } {
+        v.place.store(place.clamp(0, crate::place::PLACES as c_int - 1) as u32, Relaxed);
     }
 }
 
@@ -308,10 +333,11 @@ unsafe fn block(v: *mut V2Voice, out: *mut c_float, frames: c_int, parts: bool) 
             let d: [f32; 8] = std::array::from_fn(|i| get(&h.drive[i]));
             voice.set_drive(Drive {
                 rpm: d[0], pedal: d[1], gear: d[2] as i32, speed: d[3], clutch: d[4],
-                ignition: d[5] != 0.0, cut: d[6] != 0.0, coolant_c: d[7],
+                ignition: d[5] != 0.0, cut: d[6] != 0.0, limit: d[6] > 1.5, coolant_c: d[7],
             });
         }
         voice.set_view(VIEWS[h.view.load(Relaxed) as usize % 3]);
+        voice.set_place(h.place.load(Relaxed) as usize);
         for (l, a) in h.layer.iter().enumerate() {
             voice.set_layer_gain(l, get(a));
         }
@@ -352,6 +378,11 @@ fn report(h: &V2Voice, voice: &Voice, out: &[f32], width: usize) {
         voice.faults() as f32,
         b.crank_deg as f32,
         h.n_tips as f32,
+        b.ecu.high_cam,
+        voice.cams_turned()[1] as f32,
+        voice.cams_turned()[0] as f32,
+        voice.limiting() as i32 as f32,
+        voice.cranking() as i32 as f32,
     ];
     for (a, x) in h.status.iter().zip(s) {
         put(a, x);
@@ -384,7 +415,26 @@ pub unsafe extern "C" fn v2_render_stems(v: *mut V2Voice, out: *mut c_float, fra
 pub unsafe extern "C" fn v2_status(v: *const V2Voice, out: *mut V2Status) -> c_int {
     let (Some(v), Some(o)) = (unsafe { v.as_ref() }, unsafe { out.as_mut() }) else { return -1 };
     let s: [f32; STATUS] = std::array::from_fn(|i| get(&v.status[i]));
-    // V2Status is sixteen floats in this order
+    // V2Status is STATUS floats in this order
     *o = unsafe { std::mem::transmute::<[f32; STATUS], V2Status>(s) };
     0
+}
+
+/// The last two turns of the crank by the angle of cylinder 0 (row 0 = its
+/// firing TDC), `n_rows` (256 at most) rows of 8 floats: see `scope`.  Call it on
+/// the thread that renders, between two blocks.  Returns the rows written, -1 on
+/// failure.
+///
+/// # Safety
+/// `v` must be a live voice and `out` hold `8 * n_rows` floats.
+#[no_mangle]
+pub unsafe extern "C" fn v2_scope(v: *const V2Voice, out: *mut c_float, n_rows: c_int) -> c_int {
+    let (Some(h), false, true) = (unsafe { v.as_ref() }, out.is_null(), n_rows >= 0) else { return -1 };
+    if h.dead.load(Relaxed) {
+        return -1;
+    }
+    let rows = unsafe { &*h.voice.get() }.scope().rows();
+    let n = (n_rows as usize).min(rows.len());
+    unsafe { std::ptr::copy_nonoverlapping(rows.as_ptr() as *const f32, out, n * crate::scope::COLUMNS) };
+    n as c_int
 }

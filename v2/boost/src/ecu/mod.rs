@@ -159,6 +159,13 @@ impl Ecu {
         }
     }
 
+    /// The rev limiter (this one or the caller's) is holding cylinders back.
+    pub fn limiting(&self) -> bool {
+        self.limit_share > 0.0
+    }
+    pub fn cranking(&self) -> bool {
+        self.phase == Phase::Cranking
+    }
     pub fn character(&self) -> &Character {
         &self.ch
     }
@@ -215,7 +222,13 @@ impl Ecu {
         // --- modes ------------------------------------------------------------
         self.overrun.step(rpm, pedal, x, load);
         self.limit_share = self.limiter.step(rpm, pedal, bus.drive.gear, sane(bus.drive.clutch, 0.0, 1.0, 1.0));
-        self.demand = self.shift.step(bus.drive.cut && pedal > 0.05);
+        // the caller's own limiter works as this car's would; never twice
+        let cut = bus.drive.cut && pedal > 0.05;
+        let theirs = bus.drive.limit && pedal > 0.05 || self.shift.limits(cut, rpm, self.redline);
+        self.demand = self.shift.step(cut && !bus.drive.limit, rpm);
+        if theirs {
+            self.limit_share = 1.0;
+        }
 
         // --- plate --------------------------------------------------------------
         let plate = self.plate_for(rpm, pedal, x, p, air, cold, on);

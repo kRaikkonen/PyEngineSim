@@ -1,6 +1,7 @@
 //! Offline renders.
 //!
 //!   render <car> [--mode drive|steady|sweep] [--out x.wav] [--view chase|cabin|bay]
+//!          [--place 0|1|2|3]     open road, street, tunnel, car park (1; with --pascal 0)
 //!          [--stems] [--sr 48000] [--log x.csv] [--fleet presets.json | --cfg car.json]
 //!          [--rate 60]            how often the drive is updated, Hz
 //!          [--pascal]             32-bit float, 1.0 = 1 Pa at the ear, no playback curve
@@ -60,6 +61,7 @@ fn run() -> Result<(), String> {
     let mut voice = if a.has("--pascal") { Voice::in_pascal(&cfg, sr) } else { Voice::new(&cfg, sr) };
     let built = t0.elapsed().as_secs_f64();
     voice.set_view(view);
+    voice.set_place(a.num("--place", voice.place() as f64)? as usize);
 
     // where the car is at time t
     let (r1, pedal) = (a.num("--rpm", 3000.0)?, a.num("--pedal", 1.0)?);

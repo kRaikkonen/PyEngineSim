@@ -87,8 +87,8 @@ def files():
         os.makedirs(os.path.join(DIST, d), exist_ok=True)
     for f in ("index.html", "style.css", "app.js"):
         shutil.copy(os.path.join(WEB, f), DIST)
-    for f in os.listdir(os.path.join(WEB, "src")):
-        shutil.copy(os.path.join(WEB, "src", f), os.path.join(DIST, "src"))
+    shutil.rmtree(os.path.join(DIST, "src"))
+    shutil.copytree(os.path.join(WEB, "src"), os.path.join(DIST, "src"), ignore=shutil.ignore_patterns("*.mjs"))
     with open(os.path.join(DIST, "_headers"), "w", encoding="utf-8", newline="\n") as f:
         f.write("/*\n  Cache-Control: no-cache\n  X-Content-Type-Options: nosniff\n")
 

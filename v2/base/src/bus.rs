@@ -26,12 +26,14 @@ pub struct Drive {
     pub ignition: bool,
     /// the caller's own torque cut (gear change, traction control)
     pub cut: bool,
+    /// ... and that it is the caller's own rev limiter
+    pub limit: bool,
     pub coolant_c: f32,
 }
 
 impl Default for Drive {
     fn default() -> Self {
-        Drive { rpm: 0.0, pedal: 0.0, gear: 0, speed: 0.0, clutch: 1.0, ignition: true, cut: false, coolant_c: 90.0 }
+        Drive { rpm: 0.0, pedal: 0.0, gear: 0, speed: 0.0, clutch: 1.0, ignition: true, cut: false, limit: false, coolant_c: 90.0 }
     }
 }
 

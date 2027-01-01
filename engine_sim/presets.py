@@ -532,7 +532,7 @@ def dodge_hellcat_v8() -> Engine:
         exhaust_channels=2, exhaust_openness=0.6, muffler_volume_m3=0.0035,
         induction="roots", boost_bar=0.8, blower_ratio=9.0,
         valvetrain="ohv", valves_per_cyl=2,      # pushrod 2-valve HEMI
-        gear_ratios=[2.97, 2.07, 1.43, 1.00, 0.84, 0.57], final_drive=2.62,
+        gear_ratios=[4.71, 3.14, 2.10, 1.67, 1.29, 1.00, 0.84, 0.67], final_drive=2.62,   # ZF 8HP90
         vehicle_mass=2020.0, wheel_radius=0.34, clutch_capacity=900.0,        gearbox_type="at",
     )
 
@@ -705,7 +705,7 @@ def subaru_22b() -> Engine:
         header_unequal_deg=28.0,                 # the boxer-rumble delay
         header_unequal_m=0.45,
         induction="turbo", boost_bar=0.9, turbo_lag=0.5,
-        gear_ratios=[3.45, 2.06, 1.45, 1.09, 0.82], final_drive=4.44,
+        gear_ratios=[3.166, 1.882, 1.296, 0.972, 0.738], final_drive=4.444,   # STi 5-speed
         vehicle_mass=1270.0, wheel_radius=0.31, clutch_capacity=480.0,        gearbox_type="manual",
     )
 
@@ -882,7 +882,7 @@ def pagani_zonda_v12() -> Engine:
         wall_material="titanium", cat_cells_cpsi=200,
         gear_ratios=[3.00, 2.04, 1.52, 1.18, 0.95, 0.79], final_drive=3.36,
         vehicle_mass=1250.0, wheel_radius=0.34, clutch_capacity=820.0,
-        gearbox_type="manual",   # Cima 6-speed manual — jerky in auto mode
+        gearbox_type="single",   # Cinque: Cima 6-speed automated sequential
     )
 
 
@@ -1029,7 +1029,7 @@ def mazda_787b_rotary() -> Engine:
         exhaust_channels=1, exhaust_openness=0.95, muffler_volume_m3=0.0010,
         gear_ratios=[2.6, 1.9, 1.5, 1.2, 1.0], final_drive=4.10,
         vehicle_mass=830.0, wheel_radius=0.33, clutch_capacity=600.0,
-        gearbox_type="single",
+        gearbox_type="manual",
     )
 
 
@@ -1088,7 +1088,7 @@ def porsche_992_gt3() -> Engine:
         exhaust_channels=2, exhaust_openness=0.83, muffler_volume_m3=0.0020,
         wall_material="titanium", cat_cells_cpsi=200,
         header_unequal_deg=13.0, backpressure_coupling=0.85,  # flat-six 'boil' burble
-        gear_ratios=[3.91, 2.29, 1.65, 1.30, 1.08, 0.88, 0.62], final_drive=3.97,
+        gear_ratios=[3.75, 2.38, 1.72, 1.34, 1.11, 0.96, 0.84], final_drive=4.29,   # PDK; final 8 % shorter than the 991 (Porsche)
         vehicle_mass=1435.0, wheel_radius=0.34, clutch_capacity=560.0,
         gearbox_type="dct",                      # PDK
     )
@@ -1176,7 +1176,7 @@ def chevrolet_c7_lt1() -> Engine:
         exhaust_tone=52.0,
         exhaust_primary_m=0.74, exhaust_total_m=2.15, exhaust_radius_m=0.029,
         exhaust_channels=2, exhaust_openness=0.66, muffler_volume_m3=0.0034,
-        gear_ratios=[2.97, 2.07, 1.43, 1.00, 0.71, 0.57, 0.48], final_drive=2.41,
+        gear_ratios=[2.97, 2.07, 1.43, 1.00, 0.71, 0.57, 0.48], final_drive=3.42,
         vehicle_mass=1500.0, wheel_radius=0.34, clutch_capacity=700.0,
         gearbox_type="manual",
     )
@@ -1584,9 +1584,9 @@ def bentley_continental_w12() -> Engine:
     offsets = _even_offsets(12, firing_order=[1, 12, 5, 8, 3, 10, 6, 7, 2, 11, 4, 9])
     cylinders = []
     for i in range(12):
-        # W12 = two VR6 units 90 deg apart (groups centred at +/-45 deg); each VR
+        # W12 = two VR6 units 72 deg apart (groups centred at +/-36 deg); each VR
         # splits into two columns 15 deg apart -> four banks of 3 (3+3+3+3).
-        center = -45.0 if i < 6 else 45.0
+        center = -36.0 if i < 6 else 36.0
         bank = center + (7.5 if (i % 2) else -7.5)
         cylinders.append(
             Cylinder(bore=mm(84), stroke=mm(90.2), rod_length=mm(152),
@@ -1815,7 +1815,7 @@ def mclaren_f1_v12() -> Engine:
         exhaust_primary_m=0.58, exhaust_total_m=2.05, exhaust_radius_m=0.026,
         exhaust_channels=2, exhaust_openness=0.9, muffler_volume_m3=0.0018,
         wall_material="titanium", cat_cells_cpsi=200,
-        gear_ratios=[2.83, 1.96, 1.52, 1.20, 0.96, 0.74], final_drive=2.37,
+        gear_ratios=[3.23, 2.19, 1.71, 1.39, 1.16, 0.93], final_drive=2.37,   # McLaren F1 6-speed
         vehicle_mass=1140.0, wheel_radius=0.33, clutch_capacity=620.0,
         gearbox_type="manual",
     )
@@ -2279,7 +2279,7 @@ def honda_civic_type_r_ep3() -> Engine:
         closed_map_fraction=0.14, exhaust_tone=100.0, exhaust_primary_m=0.5,
         exhaust_total_m=1.85, exhaust_radius_m=0.023, exhaust_channels=1,
         exhaust_openness=0.8, muffler_volume_m3=0.0024,
-        gear_ratios=[3.27, 2.13, 1.52, 1.21, 0.97], final_drive=4.76,
+        gear_ratios=[3.266, 2.13, 1.517, 1.147, 0.921, 0.738], final_drive=4.764,   # EP3 6-speed
         vehicle_mass=1200.0, wheel_radius=0.31, clutch_capacity=280.0,
         gearbox_type="manual")
 
@@ -2332,6 +2332,7 @@ def hoonigan_rs200_evo() -> Engine:
     e.name = "Hoonigan Ford RS200 Evolution BDT-E (anti-lag)"
     e.boost_bar = 2.6
     e.redline_rpm = 8200
+    e.gearbox_type = "single"
     return e
 
 
@@ -2378,7 +2379,7 @@ def nissan_silvia_s15() -> Engine:
         exhaust_total_m=1.85, exhaust_radius_m=0.026, exhaust_channels=1,
         exhaust_openness=0.74, muffler_volume_m3=0.0024, induction="turbo",
         boost_bar=0.9, turbo_lag=0.5, bov_flutter=True,
-        gear_ratios=[3.63, 2.18, 1.54, 1.18, 1.0, 0.79], final_drive=4.08,
+        gear_ratios=[3.626, 2.20, 1.541, 1.213, 1.00, 0.767], final_drive=3.692,   # S15 6-speed
         vehicle_mass=1240.0, wheel_radius=0.31, clutch_capacity=360.0,
         gearbox_type="manual")
 
@@ -2393,7 +2394,7 @@ def subaru_wrx_sti_gdb() -> Engine:
         muffler_volume_m3=0.003, header_unequal_deg=28.0, header_unequal_m=0.45,
         induction="turbo",
         boost_bar=1.0, turbo_lag=0.45, bov_flutter=True,
-        gear_ratios=[3.45, 2.06, 1.45, 1.09, 0.82, 0.65], final_drive=4.44,
+        gear_ratios=[3.636, 2.235, 1.59, 1.137, 0.891, 0.707], final_drive=3.9,   # STi 6-speed
         vehicle_mass=1330.0, wheel_radius=0.31, clutch_capacity=480.0,
         gearbox_type="manual")
 
@@ -2426,7 +2427,7 @@ def subaru_wrx_sti_vt15r() -> Engine:
         bov_flutter=True, has_cat=False, straight_cut=True,
         gear_ratios=[2.62, 1.85, 1.4, 1.1, 0.9], final_drive=4.44,
         vehicle_mass=1230.0, wheel_radius=0.32, clutch_capacity=520.0,
-        gearbox_type="manual")
+        gearbox_type="single")
 
 
 def aston_martin_db11_v12() -> Engine:
@@ -2610,7 +2611,7 @@ def cadillac_ct5v_blackwing() -> Engine:
                 exhaust_radius_m=0.030, exhaust_channels=2, exhaust_openness=0.72,
                 muffler_volume_m3=0.0028, induction="roots", boost_bar=0.7,
                 blower_ratio=8.5, valvetrain="ohv", valves_per_cyl=2,
-                gear_ratios=[2.97, 2.07, 1.43, 1.0, 0.71, 0.57], final_drive=3.27,
+                gear_ratios=[2.29, 1.61, 1.21, 1.00, 0.82, 0.54], final_drive=3.73,   # TR-6060, CT5-V Blackwing
                 vehicle_mass=1840.0, wheel_radius=0.34, clutch_capacity=850.0,
                 gearbox_type="manual")
 
@@ -2905,7 +2906,7 @@ def aston_valhalla_v8() -> Engine:
                 exhaust_radius_m=0.026, exhaust_channels=2, exhaust_openness=0.72,
                 muffler_volume_m3=0.0018, induction="turbo", boost_bar=1.3,
                 turbo_lag=0.25, hybrid_kw=150.0, hybrid_base_rpm=2800.0, gear_grain=0.2,
-                gear_ratios=[3.0, 2.19, 1.69, 1.37, 1.14, 0.95, 0.79], final_drive=3.31,
+                gear_ratios=[3.00, 2.14, 1.66, 1.34, 1.11, 0.95, 0.79, 0.66], final_drive=3.31,   # 8-speed; ratios not published, estimated
                 vehicle_mass=1550.0, wheel_radius=0.34, clutch_capacity=720.0,
                 gearbox_type="dct")
 
@@ -2962,7 +2963,7 @@ def ford_gt350r_voodoo() -> Engine:
                 closed_map_fraction=0.13, exhaust_tone=104.0, exhaust_primary_m=0.55,
                 exhaust_total_m=2.0, exhaust_radius_m=0.025, exhaust_channels=2,
                 exhaust_openness=0.86, muffler_volume_m3=0.0016, gear_grain=0.25,
-                gear_ratios=[3.24, 2.19, 1.65, 1.29, 1.0, 0.83], final_drive=3.73,
+                gear_ratios=[3.25, 2.23, 1.61, 1.24, 1.00, 0.63], final_drive=3.73,   # TR-3160
                 vehicle_mass=1650.0, wheel_radius=0.34, clutch_capacity=640.0,
                 gearbox_type="manual")
 
@@ -2988,7 +2989,7 @@ def dodge_charger_rt() -> Engine:
                 exhaust_tone=58.0, exhaust_primary_m=0.6, exhaust_total_m=2.2,
                 exhaust_radius_m=0.030, exhaust_channels=2, exhaust_openness=0.7,
                 muffler_volume_m3=0.003, valvetrain="ohv", valves_per_cyl=2,
-                gear_ratios=[3.59, 2.19, 1.41, 1.0, 0.83, 0.69, 0.58, 0.48], final_drive=2.62,
+                gear_ratios=[4.71, 3.14, 2.10, 1.67, 1.29, 1.00, 0.84, 0.67], final_drive=2.62,   # 845RE 8-speed
                 vehicle_mass=1950.0, wheel_radius=0.34, clutch_capacity=600.0,
                 gearbox_type="at")
 
@@ -3001,7 +3002,7 @@ def dodge_challenger_rt() -> Engine:
                 exhaust_tone=56.0, exhaust_primary_m=0.62, exhaust_total_m=2.1,
                 exhaust_radius_m=0.030, exhaust_channels=2, exhaust_openness=0.82,
                 muffler_volume_m3=0.0024, valvetrain="ohv", valves_per_cyl=2,
-                gear_ratios=[2.97, 2.07, 1.43, 1.0, 0.71, 0.57], final_drive=3.09,
+                gear_ratios=[2.97, 2.07, 1.43, 1.0, 0.71, 0.57], final_drive=3.9,
                 vehicle_mass=1880.0, wheel_radius=0.34, clutch_capacity=650.0,
                 gearbox_type="manual")
 
@@ -3032,7 +3033,7 @@ def fd_viper_srt10() -> Engine:
                 has_cat=False, straight_cut=True, gear_grain=0.25,
                 gear_ratios=[2.66, 1.78, 1.3, 1.0, 0.74], final_drive=4.1,
                 vehicle_mass=1300.0, wheel_radius=0.34, clutch_capacity=900.0,
-                gearbox_type="manual")
+                gearbox_type="single")
 
 
 def ford_mustang_rtr() -> Engine:
@@ -3059,7 +3060,7 @@ def fd_nissan_370z() -> Engine:
                 straight_cut=True, gear_grain=0.2,
                 gear_ratios=[3.79, 2.32, 1.62, 1.27, 1.0, 0.79], final_drive=3.69,
                 vehicle_mass=1400.0, wheel_radius=0.33, clutch_capacity=480.0,
-                gearbox_type="manual")
+                gearbox_type="single")
 
 
 def chevy_ss_ls3() -> Engine:
@@ -3112,8 +3113,8 @@ def ford_raptor_ecoboost() -> Engine:
                 exhaust_tone=76.0, exhaust_primary_m=0.6, exhaust_total_m=2.4,
                 exhaust_radius_m=0.030, exhaust_channels=2, exhaust_openness=0.6,
                 muffler_volume_m3=0.005, induction="turbo", boost_bar=1.0, turbo_lag=0.35,
-                gear_ratios=[4.69, 3.31, 2.1, 1.52, 1.14, 0.86, 0.69, 0.64, 0.55, 0.43],
-                final_drive=3.55, vehicle_mass=2540.0, wheel_radius=0.42,
+                gear_ratios=[4.696, 2.985, 2.146, 1.769, 1.52, 1.275, 1.00, 0.854, 0.689, 0.636],   # 10R80
+                final_drive=4.1, vehicle_mass=2540.0, wheel_radius=0.42,
                 clutch_capacity=900.0, gearbox_type="at")
 
 
@@ -3128,7 +3129,7 @@ def ford_f450_powerstroke() -> Engine:
                 exhaust_openness=0.6, muffler_volume_m3=0.012, valvetrain="ohv",
                 valves_per_cyl=4, has_cat=False, induction="turbo", boost_bar=1.8,
                 turbo_lag=0.7, backpressure_coupling=0.65,
-                gear_ratios=[3.97, 2.32, 1.52, 1.15, 0.86, 0.69, 0.63, 0.45, 0.39, 0.32],
+                gear_ratios=[4.615, 2.919, 2.132, 1.773, 1.519, 1.277, 1.00, 0.851, 0.687, 0.632],   # 10R140
                 final_drive=3.55, vehicle_mass=4500.0, wheel_radius=0.45,
                 clutch_capacity=2200.0, gearbox_type="at")
 
@@ -3145,7 +3146,7 @@ def nissan_titan_warrior() -> Engine:
                 exhaust_openness=0.62, muffler_volume_m3=0.01, valvetrain="ohv",
                 valves_per_cyl=4, has_cat=False, induction="turbo", boost_bar=1.5,
                 turbo_lag=0.7, backpressure_coupling=0.65,
-                gear_ratios=[3.83, 2.36, 1.52, 1.15, 0.86, 0.69, 0.58], final_drive=3.69,
+                gear_ratios=[3.742, 2.003, 1.343, 1.00, 0.773, 0.634], final_drive=3.916,   # Aisin A466ND
                 vehicle_mass=3200.0, wheel_radius=0.43, clutch_capacity=1800.0,
                 gearbox_type="at")
 
@@ -3164,7 +3165,7 @@ def mercedes_actros_race_truck() -> Engine:
                    turbo_lag=0.6, backpressure_coupling=0.7,
                    gear_ratios=[14.9, 11.6, 9.0, 7.0, 5.5, 4.3, 3.4, 2.6, 2.05, 1.6, 1.25, 1.0],
                    final_drive=2.6, vehicle_mass=5500.0, wheel_radius=0.52,
-                   clutch_capacity=4000.0, gearbox_type="manual")
+                   clutch_capacity=4000.0, gearbox_type="single")
 
 
 def volvo_iron_knight() -> Engine:
@@ -3179,9 +3180,9 @@ def volvo_iron_knight() -> Engine:
                    exhaust_openness=0.85, muffler_volume_m3=0.008, valvetrain="ohv",
                    valves_per_cyl=4, has_cat=False, induction="turbo", boost_bar=3.0,
                    turbo_lag=0.6, backpressure_coupling=0.7,
-                   gear_ratios=[6.0, 4.3, 3.1, 2.3, 1.7, 1.25, 1.0, 0.78], final_drive=2.6,
+                   gear_ratios=[14.94, 11.73, 9.04, 7.09, 5.54, 4.35, 3.44, 2.70, 2.08, 1.63, 1.27, 1.00], final_drive=1.8,   # I-Shift Dual Clutch, 12-speed; axle chosen for its 276 km/h record
                    vehicle_mass=4500.0, wheel_radius=0.52, clutch_capacity=5000.0,
-                   gearbox_type="manual")
+                   gearbox_type="dct")
 
 
 def hot_wheels_bone_shaker() -> Engine:
@@ -3222,7 +3223,7 @@ def hoonitruck_f150() -> Engine:
                 turbo_lag=0.4, turbo_spool_frac=0.14, anti_lag=True, bov_flutter=True,
                 straight_cut=True, gear_ratios=[2.6, 1.85, 1.4, 1.1, 0.9],
                 final_drive=3.73, vehicle_mass=1600.0, wheel_radius=0.36,
-                clutch_capacity=900.0, gearbox_type="manual")
+                clutch_capacity=900.0, gearbox_type="single")
 
 
 def funco_f9_buggy() -> Engine:
@@ -3249,7 +3250,7 @@ def rj_anderson_pro2() -> Engine:
                 valves_per_cyl=2, has_cat=False, straight_cut=True, gear_grain=0.2,
                 gear_ratios=[2.6, 1.85, 1.4, 1.1, 0.9], final_drive=4.5,
                 vehicle_mass=1450.0, wheel_radius=0.46, clutch_capacity=720.0,
-                gearbox_type="manual")
+                gearbox_type="single")
 
 
 def vw_bora_vr5() -> Engine:
@@ -3300,6 +3301,8 @@ def bentley_supersports_w12() -> Engine:
     e.heat_release_k = 1.95
     e.exhaust_openness = 0.6
     e.vehicle_mass = 2280.0
+    e.final_drive = 2.85          # Bentley data sheet, ZF 8HP
+    e.gearbox_type = "at"
     return e
 
 
