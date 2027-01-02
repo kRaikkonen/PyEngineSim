@@ -143,7 +143,9 @@ impl Mounts {
             Body::Formula => (140.0, 170.0, 0.2, 0.05),
             Body::Aircraft => (14.0, 12.0, 0.9, 0.08),
             Body::Truck => (9.0, 10.0, 1.2, 0.09),
-            Body::Car if size.race => (32.0, 38.0, 0.6, 0.06),
+            // (not a track car made from a road car down to its double clutch: with
+            // these an FXX K had crank speed in its cabin 10 dB above a recorded one's)
+            Body::Car if size.race && cfg.gearbox_type != "dct" => (32.0, 38.0, 0.6, 0.06),
             // A transverse four of 169 kg stands on 156 + 105 + 168 N/mm: 8.0 Hz
             // up and down, and rolls at 12.5-13.4 Hz (source: 2025,
             // extrica.com/article/24549, tables 2, 6 and 7).

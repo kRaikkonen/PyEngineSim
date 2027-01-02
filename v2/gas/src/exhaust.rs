@@ -496,17 +496,18 @@ impl Exhaust {
             _ => [0.30, 0.25, 0.27, 0.18],
         };
         for (ci, e) in ends.iter_mut().enumerate() {
-            let extra = if ci == 1 { s.unequal_run } else { 0.0 };
+            let extra = if ci == s.longer { s.unequal_run } else { 0.0 };
+            let branch = s.branch_area * if ci == s.longer { 1.0 - s.uneven } else { 1.0 + s.uneven };
             // left and right never have quite the same way to the joint
             let front = share[0] * pipe * (1.0 + 0.04 * ci as f64) + extra;
             let mut l = *e;
             if c.flex_pipe {
                 bld.rough = FLEX;
             }
-            l = bld.pipe(l, if s.cat { 0.35 * front } else { front }, s.branch_area, 0.1, rated_c);
+            l = bld.pipe(l, if s.cat { 0.35 * front } else { front }, branch, 0.1, rated_c);
             bld.rough = DRAWN;
             if s.cat {
-                l = catalyst(&mut bld, l, c, rig, s, s.branch_area, 0.65 * front, rated_c, n_col);
+                l = catalyst(&mut bld, l, c, rig, s, branch, 0.65 * front, rated_c, n_col);
             }
             if x.pipe_tap.len() < 4 {
                 x.pipe_tap.push(b(l));

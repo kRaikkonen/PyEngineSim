@@ -62,6 +62,10 @@ pub struct Sizes {
     pub run: f64,
     /// extra length of the second collector's pipe
     pub unequal_run: f64,
+    /// which of the two that is
+    pub longer: usize,
+    /// the two banks' pipes are this much wider and narrower than `branch_area`
+    pub uneven: f64,
     pub cat: bool,
     pub gpf: bool,
     pub cat_channel_radius: f64,
@@ -272,6 +276,11 @@ impl Sizes {
         // sides alike, because more costs scavenging on one bank; those that
         // do not (a boxer with one turbo at the side) are known for it.  What
         // makes a cross-plane V8 uneven is its crank, not its headers.
+        //
+        // Two banks that fire evenly and in turn are the other case: what one
+        // sends the other takes back, to the last of it if their ways are alike,
+        // and the octave under the note, the body of such an engine, is gone.
+        // Recorded cars have it: see `_BANKS` in the presets.
         let unequal_run = if collectors.len() != 2 {
             0.0
         } else if c.bank_offset_m > 0.0 {
@@ -281,6 +290,11 @@ impl Sizes {
         } else {
             0.0
         };
+        // Whose is the longer one nobody says.  With a tail pipe a side it is the one on
+        // the listener's far side; the other way round, pipe and air would make up for
+        // each other.
+        let far = rig.tips.iter().filter(|t| t.collectors.len() == 1).min_by(|a, b| a.pos[0].total_cmp(&b.pos[0]));
+        let longer = far.filter(|_| c.bank_offset_m > 0.0).map_or(1, |t| t.collectors[0]);
 
         // --- main pipe ------------------------------------------------------
         let hot = 850.0; // K, mid-system at full load
@@ -292,6 +306,14 @@ impl Sizes {
         let size = |flow: f64| (flow / (rho * MAIN_SPEED)).max(least);
         let branch_area = size(rated / n_col);
         let main_area = if joined { size(rated) } else { branch_area };
+        // Nor do two banks meet as equals: one pipe runs on, the other comes in from
+        // the side, or into another chamber.  By a longer way alone the odd multiples
+        // above the note (7.5 of a V10, 9 of a V12) come out 5-13 dB stronger against
+        // the next even one than in recorded cars, and that is a nasal sound; with one
+        // bank some 3 dB stronger they come within 3 dB in a Murcielago, an Aventador, a
+        // LaFerrari and a Carrera GT (v2/REFERENCE.md, 4d).  Drawn as pipes of
+        // different width: an estimate (0.1-0.3) for what no drawing shows [D].
+        let uneven = if joined && collectors.len() == 2 && c.bank_offset_m > 0.0 { 0.2 } else { 0.0 };
 
         // --- lengths --------------------------------------------------------
         let tip = rig.tips.iter().fold([0.0; 3], |a, t| {
@@ -338,9 +360,18 @@ impl Sizes {
             };
         }
         let pod = c.intake_filter == "pod";
-        let ram = rig.body == Body::Formula || (itb && !c.has_cat);
+        let ram = rig.body == Body::Formula || ((itb || c.real_plenum) && !c.has_cat);
         let litres = vd * 1e3;
-        let airbox = 1e-3 * if ram { 3.0 * litres } else { (2.2 * litres).clamp(5.0, 25.0) };
+        // Trumpets that stand in a box of their own, with nobody to ask for the room, get a
+        // big one: 9 l for one litre in a Kawasaki ZX-10R (motorcyclespecs.co.za), 8.5 l in
+        // a Ducati 1098 or 1198 (carbon4us.com, the maker of a bigger one) [S].
+        let trumpets = itb && !(turbo || c.induction == "centrifugal");
+        let airbox = 1e-3
+            * match (ram, trumpets) {
+                (true, true) => 8.5 * litres,
+                (true, false) => 3.0 * litres,
+                _ => (2.2 * litres).clamp(5.0, 25.0),
+            };
         // the snorkel is the tuned, narrow part of a road intake; a race box
         // has a wide ram scoop
         let speed = if ram || pod { 30.0 } else { 50.0 };
@@ -368,6 +399,8 @@ impl Sizes {
             joined,
             run,
             unequal_run,
+            longer,
+            uneven,
             cat: c.cats() && !rig.stubs,
             gpf: c.has_gpf,
             // cell pitch less a 0.11 mm wall and the washcoat
@@ -380,7 +413,10 @@ impl Sizes {
             screamer: turbo && c.wastegate == "external",
             runner: c.intake_runner_m + 0.9 * bore,
             runner_area,
-            plenum: vd_real * if turbo { 0.8 } else { 1.1 },
+            // Twice what the engine displaces: GM gives its LT1 13.5 l and the LT2 16.0
+            // for 6.2 [S] (mobilityengineeringtech.com, "More sting for the Stingray"),
+            // who builds his own takes 1.5 to 2 times.  For a turbo: estimate.
+            plenum: vd_real * if turbo { 0.8 } else { 2.0 },
             throttle_area,
             itb,
             airbox,

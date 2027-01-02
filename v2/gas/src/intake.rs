@@ -16,9 +16,12 @@ pub struct Intake {
     pub net: Net,
     /// line end each PORT's valves see
     pub port_end: Vec<usize>,
-    /// plenum junction, where there is one
-    plenum: Option<usize>,
-    airbox: usize,
+    /// the plenum's stations from the plate to its far end, where there is one
+    plenum: Vec<usize>,
+    /// the box in front of the plate, or of the trumpets
+    airbox: Vec<usize>,
+    /// the station a sound duct is led from
+    tap: Option<usize>,
     /// the pieces of the way from the mouth to the box
     snorkel: Vec<usize>,
     /// compressor between mouth and plate: the plate sees the charge pressure
@@ -62,11 +65,15 @@ fn duct_k(length: f64, area: f64) -> f64 {
 /// What the ends of lines lose at a box: a jet that leaves a duct for a box of
 /// `volume` keeps nothing of its speed but what Borda gives back, (1 - a / A)^2;
 /// one that enters a duct pays for its edge.  Without this nothing but the wall
-/// and the plate would damp the ducts' half waves.
-fn rims(net: &mut Net, j: usize, volume: f64, entry: f64, skip: Option<usize>) {
+/// and the plate would damp the ducts' half waves.  `ducts`: the ends that are some;
+/// the rest is the box itself, going on.
+fn rims(net: &mut Net, j: usize, volume: f64, entry: f64, skip: Option<usize>, ducts: &[usize]) {
     let wall = volume.powf(2.0 / 3.0);
     let lines = &net.lines;
     for x in &mut net.junctions[j].ends {
+        if !ducts.contains(&x.end) {
+            continue;
+        }
         // (the neck behind the plate: the plate's own law, a jet at 0.86 of the
         // bore that is not recovered, is already the loss of that way out)
         if skip == Some(x.end) {
@@ -76,6 +83,65 @@ fn rims(net: &mut Net, j: usize, volume: f64, entry: f64, skip: Option<usize>) {
         x.k = [(1.0 - l.area / wall).clamp(0.0, 1.0).powi(2), entry];
         x.ks = duct_k(l.length, l.area);
     }
+}
+
+/// Who draws where along the engine: the ends of `ports` that sit side by side, from
+/// the front to the back, and how far it is from one to the next.
+fn rows(rig: &Rig, ends: &[usize], bore: f64) -> (Vec<Vec<usize>>, f64) {
+    let at = |p: usize| rig.axial[crate::sizes::port_cyl(rig, p)];
+    let mut by: Vec<usize> = (0..ends.len()).collect();
+    by.sort_by(|p, q| at(*q).total_cmp(&at(*p)));
+    let mut rows: Vec<(f64, Vec<usize>)> = Vec::new();
+    for p in by {
+        match rows.last_mut() {
+            Some((x, r)) if *x - at(p) < 0.5 * bore => r.push(ends[p]),
+            _ => rows.push((at(p), vec![ends[p]])),
+        }
+    }
+    let n = rows.len();
+    let pitch = if n > 1 { (rows[0].0 - rows[n - 1].0) / (n - 1) as f64 } else { bore };
+    (rows.into_iter().map(|r| r.1).collect(), pitch)
+}
+
+/// The box the runners (or the trumpets) draw from: as long as the engine, and the
+/// sound of each pair of cylinders starts at its own place in it.  From the last
+/// cylinder to the plate at the front it is half a metre, two radians of a 250 Hz
+/// wave, and the box rings along its length at some 350 Hz: nobody's pulses reach
+/// the mouth like his neighbour's.  As ONE volume, which is what stood here, twelve
+/// equal pulses add up to order 6 and nothing else, a flute; recorded in an LFA
+/// and an FXX K every half order from 1 up stands 10-20 dB under the note
+/// (v2/REFERENCE.md, 4d).
+/// `way`: what comes in at the front end.  Returns the stations, front to back.
+fn gallery(net: &mut Net, rows: Vec<Vec<usize>>, pitch: f64, volume: f64, way: Vec<usize>, entry: f64, skip: Option<usize>, cold: impl Fn(f64, f64) -> LineSpec, given: usize, rated: f64) -> Vec<usize> {
+    let n = rows.len();
+    let length = n as f64 * pitch;
+    // no narrower than what goes through it
+    let through = rows.iter().flatten().chain(&way).map(|e| net.lines[e / 2].area).fold(0.0, f64::max);
+    let area = (volume / length).max(1.2 * through);
+    let mut stations = Vec::new();
+    let mut before: Option<usize> = None;
+    for (i, mut ends) in rows.into_iter().enumerate() {
+        if i == 0 {
+            ends.extend(&way);
+        }
+        // (half a pitch of box beyond the first and the last of them)
+        let mut room = if i == 0 || i + 1 == n { 0.5 / n as f64 * volume } else { 0.0 };
+        if n == 1 {
+            room = volume;
+        }
+        let first = ends[0] / 2;
+        let ducts = ends.clone();
+        ends.extend(before.take());
+        if i + 1 < n {
+            let next = net.line(&cold(pitch, area), Feed::Given(given), rated);
+            ends.push(a(next));
+            before = Some(b(next));
+        }
+        let j = net.junction(ends, room, first);
+        rims(net, j, volume, entry, skip, &ducts);
+        stations.push(j);
+    }
+    stations
 }
 
 /// Room of a side-branch resonator re its duct's.  The one published size found:
@@ -137,7 +203,8 @@ impl Intake {
         let mut port_end = Vec::new();
         let mut runners = Vec::new();
         let mut to_box = Vec::new();
-        let mut plenum = None;
+        let mut plenum = Vec::new();
+        let bore = if rig.kind == v2_base::Kind::Rotary { 0.13 } else { c.cylinders[0].bore };
         // each runner a few millimetres off its neighbour
         let len = |p: usize| s.runner * (1.0 + 0.015 * (((p * 5 + 2) % 7) as f64 / 3.0 - 1.0));
         for p in 0..rig.ports {
@@ -161,11 +228,9 @@ impl Intake {
             }
         } else {
             let neck = net.line(&cold(0.07, s.throttle_area), Feed::Given(0), s.rated);
-            let mut ends: Vec<usize> = runners.iter().map(|r| b(*r)).collect();
-            ends.push(b(neck));
-            let j = net.junction(ends, s.plenum, neck);
-            rims(&mut net, j, s.plenum, ENTRY, Some(b(neck)));
-            plenum = Some(j);
+            let ends: Vec<usize> = runners.iter().map(|r| b(*r)).collect();
+            let (rows, pitch) = rows(rig, &ends, bore);
+            plenum = gallery(&mut net, rows, pitch, s.plenum, vec![b(neck)], ENTRY, Some(b(neck)), cold, 0, s.rated);
             let up = if fed {
                 None
             } else {
@@ -190,13 +255,29 @@ impl Intake {
         } else {
             [net.line(&spec(s.snorkel), Feed::Given(1), s.rated); 2]
         };
-        let mut ends = to_box;
-        ends.push(b(near));
         let volume = if s.pod { 0.6e-3 } else { s.airbox };
-        let airbox = net.junction(ends, volume, near);
-        rims(&mut net, airbox, volume, if s.itb { TRUMPET } else { ENTRY }, None);
+        let airbox = if s.itb && !fed && rig.body != v2_base::Body::Formula {
+            // Trumpets in a box: that is the one along the engine.  (Not an F1 car's: its
+            // duct opens into the box above the trumpets, not at one end of it, and crank
+            // speed, which at 18 000 rpm is the note of such a length, would be as loud as
+            // the engine's own; recorded on board it is 20 dB under it in an F2004 and 33 in
+            // an F2007, v2/REFERENCE.md, 2.)
+            let (rows, pitch) = rows(rig, &to_box, bore);
+            gallery(&mut net, rows, pitch, volume, vec![b(near)], TRUMPET, None, cold, 1, s.rated)
+        } else {
+            let mut ends = to_box;
+            ends.push(b(near));
+            let all = ends.clone();
+            let j = net.junction(ends, volume, near);
+            rims(&mut net, j, volume, if s.itb { TRUMPET } else { ENTRY }, None, &all);
+            vec![j]
+        };
         let mut snorkel = vec![near, far];
         snorkel.dedup();
+        // Where on the box that duct sits: not found for any car.  Two thirds of the
+        // way back [D]; at the very end the box's own note, its half wave, is loudest.
+        let along = if plenum.is_empty() { &airbox } else { &plenum };
+        let tap = along.get((0.7 * (along.len() - 1) as f64).round() as usize).copied();
         let mut m = Mouth::new(a(far), r, sr);
         // filter element at rated flow: ~1 kPa in a road box, a third of it
         // for a race foam or an open cone
@@ -207,6 +288,7 @@ impl Intake {
             port_end,
             plenum,
             airbox,
+            tap,
             snorkel,
             fed,
             diesel: rig.diesel,
@@ -253,7 +335,7 @@ impl Intake {
 
     /// pressure in the airbox, behind the filter, re ambient (Pa)
     pub fn upstream(&self) -> f64 {
-        self.net.junctions[self.airbox].p
+        self.net.junctions[self.airbox[0]].p
     }
 
     pub fn temperature(&self, port: usize) -> f64 {
@@ -294,7 +376,7 @@ impl Intake {
             }
             // A compressor passes the mean flow; the engine's own pulsation
             // comes out of its inlet some 20 dB down (10-30 measured).
-            self.net.junctions[self.airbox].source = -(self.draw + 0.1 * (total - self.draw));
+            self.net.junctions[self.airbox[0]].source = -(self.draw + 0.1 * (total - self.draw));
         }
         self.net.scatter();
     }
@@ -302,15 +384,17 @@ impl Intake {
     #[inline(always)]
     pub fn write(&mut self, out: &mut GasOut, cycle_s: f64) {
         out.intake = (self.net.mouth_out[0] / (4.0 * PI)) as f32;
-        let p = match self.plenum {
-            Some(j) => self.net.junctions[j].p,
-            None => {
-                let g = &self.net.gates;
-                g.iter().map(|g| self.net.p(g.b)).sum::<f64>() / g.len() as f64
-            }
+        let at = |j: &usize| self.net.junctions[*j].p;
+        let p = if self.plenum.is_empty() {
+            let g = &self.net.gates;
+            g.iter().map(|g| self.net.p(g.b)).sum::<f64>() / g.len() as f64
+        } else {
+            self.plenum.iter().map(at).sum::<f64>() / self.plenum.len() as f64
         };
         out.p_plenum = (P_ATM + p) as f32;
         out.t_plenum = self.net.given[0] as f32;
+        // what shakes the box's walls, and what a sound duct takes from it
+        let p = self.tap.as_ref().map_or(p, at);
         self.hp += self.hp_a * (p - self.hp);
         if self.hp.abs() < 1e-9 {
             self.hp = 0.0;

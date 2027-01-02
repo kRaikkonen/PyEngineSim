@@ -415,6 +415,8 @@ class Engine:
     real_flap: bool = False          # a flap past the silencer that the rule does not
     real_no_flap: bool = False       #   know of; or none where the rule thinks there is
     real_no_cat: bool = False        # a car for the road from before catalysts
+    real_plenum: bool = False        # a plenum behind its plate, whatever
+                                     #   individual_throttle says
     real_sound_channel_lo_hz: float = 0.0
     real_sound_channel_hi_hz: float = 0.0
     real_muffler_valve_rpm: float = 0.0

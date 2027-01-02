@@ -107,12 +107,31 @@ function look(v) { S.view = v; keep(); worker.postMessage({ view: v }); words();
 // ---------------------------------------------------------------- controls
 for (const id of ['gas', 'brake']) {
   const el = $(id);
-  const set = (v) => { held[id] = v; };
+  const set = (v) => { held[id] = v; }, on = new Set(); // (the fingers on it: two thumbs may meet on one pedal)
   const from = (e) => { const b = el.getBoundingClientRect(); if (b.height) set(clamp(0.12 + (b.bottom - e.clientY) / b.height * 1.25, 0.12, 1)); }; // (no height: a panel has just covered it)
-  el.addEventListener('pointerdown', (e) => { e.preventDefault(); try { el.setPointerCapture(e.pointerId); } catch { /* let go already */ } mine(); if (id === 'gas') wake(); from(e); });
-  el.addEventListener('pointermove', (e) => { if (held[id] > 0 && el.hasPointerCapture(e.pointerId)) from(e); });
-  for (const t of ['pointerup', 'pointercancel', 'lostpointercapture']) el.addEventListener(t, () => set(0));
+  el.addEventListener('pointerdown', (e) => { e.preventDefault(); on.add(e.pointerId); try { el.setPointerCapture(e.pointerId); } catch { /* let go already */ } mine(); if (id === 'gas') wake(); from(e); });
+  el.addEventListener('pointermove', (e) => { if (on.has(e.pointerId)) from(e); });
+  for (const t of ['pointerup', 'pointercancel', 'lostpointercapture']) el.addEventListener(t, (e) => { if (on.delete(e.pointerId) && !on.size) set(0); });
+  // (no magnifying glass, no scrolling, no zoom out of a thumb that stays down)
+  el.addEventListener('touchstart', (e) => e.preventDefault(), { passive: false });
 }
+/** Several fingers at once.  A browser makes a click of a touch only while it is the only one: with a thumb on the
+    gas, a tap on a key was none.  So a tap that had company is turned into a click here, and the gear keys work at
+    the first contact. */
+const fingers = new Map(); let tapped = [null, -1e4];
+addEventListener('pointerdown', (e) => {
+  if (e.pointerType === 'mouse') return;
+  for (const f of fingers.values()) f.company = true;
+  fingers.set(e.pointerId, { key: e.target.closest?.('button'), company: fingers.size > 0 });
+}, true);
+for (const t of ['pointerup', 'pointercancel']) addEventListener(t, (e) => {
+  const f = fingers.get(e.pointerId); fingers.delete(e.pointerId); if (t !== 'pointerup' || !f?.key?.isConnected || !f.company) return;
+  const b = f.key.getBoundingClientRect(); if (e.clientX < b.left || e.clientX > b.right || e.clientY < b.top || e.clientY > b.bottom) return;
+  tapped = [f.key, performance.now()]; f.key.click();
+});
+// (should the browser make its own click of it after all, that one does not count)
+addEventListener('click', (e) => { if (e.isTrusted && performance.now() - tapped[1] < 500 && tapped[0].contains(e.target)) { e.stopImmediatePropagation(); e.preventDefault(); } }, true);
+addEventListener('gesturestart', (e) => e.preventDefault(), { passive: false });
 const keys = { ArrowUp: 'gas', KeyW: 'gas', ArrowDown: 'brake', KeyS: 'brake' };
 addEventListener('keydown', (e) => {
   if (e.code === 'Escape' && document.body.dataset.menu) { menu(false); return; }
@@ -125,8 +144,12 @@ addEventListener('keydown', (e) => {
   if (e.code === 'KeyV') look((S.view + 1) % 3);
 });
 addEventListener('keyup', (e) => { if (keys[e.code]) held[keys[e.code]] = 0; });
-addEventListener('blur', () => { held.gas = held.brake = 0; });
-$('up').onclick = () => shift(1); $('down').onclick = () => shift(-1);
+addEventListener('blur', () => { held.gas = held.brake = 0; fingers.clear(); });
+for (const [id, d] of [['up', 1], ['down', -1]]) {
+  const b = $(id); let done = false; // (the click that follows a contact is the same touch; one without is the keyboard's)
+  b.addEventListener('pointerdown', (e) => { if (e.button) return; done = true; shift(d); });
+  b.onclick = () => { if (!done) shift(d); done = false; };
+}
 $('auto').onclick = () => { S.auto = !S.auto; if (!demo) car.auto = S.auto; keep(); words(); };
 $('apart').onclick = () => { turn = null; view.burstT = -1; view.goal = view.goal > 0 ? 0 : 1; words(); };
 $('round').onclick = () => { S.around = !S.around; dress(); words(); };

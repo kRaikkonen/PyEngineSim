@@ -62,21 +62,34 @@ const LIKED: [[f64; BANDS]; 2] = [
 /// load between 40 and 100 % of the redline: a Murcielago in Gran Turismo 7 (recorded
 /// from the real car; stock and racing exhaust) and The Crew Motorfest, an LFA in
 /// Gran Turismo 7 (both exhausts).  They lie +-3.2 dB round it from behind and +-4.0
-/// in the cabin.
+/// in the cabin.  From behind, seven real cars recorded at full load (v2/REFERENCE.md,
+/// 4d) come to the same within 2 dB from two octaves under the note to two above.
+/// In the cabin they do not: that row is what a game gives, and it holds for a car
+/// without a roof.
 const HOWL: [[f64; 19]; 2] = [
     [-36.7, -37.9, -34.5, -24.3, -19.5, -14.6, -10.7, -6.6, -4.6, -3.5, -5.0, -6.6, -9.4, -14.5, -19.0, -26.1, -30.1, -29.7, -26.7],
     [-34.9, -36.3, -35.4, -28.4, -22.6, -15.7, -11.9, -9.0, -5.9, -5.7, -5.8, -4.5, -5.5, -9.6, -14.2, -20.3, -24.0, -24.5, -23.9],
 ];
+/// Inside a closed car: the middle of an LFA, an FXX K, a Murcielago and an M3 (E92)
+/// recorded by who sat in them at full load, +-3 dB round it (+-5 above 4 kHz).  Seats,
+/// trim and glass take the top: an octave and a half above the note 5 dB less than in the
+/// game, two and a half above it 7; and the octave under the note, the body, is 4 dB
+/// stronger.  Two octaves under the note and deeper only the engine's own lines
+/// count: what lies between them there, 4 to 9 dB more, is the road and the wind.
+const ROOF: [f64; 19] =
+    [-40.0, -40.0, -32.4, -30.7, -25.4, -9.8, -8.0, -5.4, -4.5, -3.9, -5.2, -9.2, -12.9, -16.4, -20.2, -26.8, -34.1, -44.0, -51.0];
 /// Firing frequency at 88 % of the redline from which on an engine begins to be one of
 /// those, and where it is one altogether (Hz): a flat six at 8000, a V12 at 6200.
 const HOWLS: (f64, f64) = (400.0, 620.0);
 /// Cars held against recordings of their own, mean over the speed range.  The
 /// Aventador stands halfway between the curve above and the older voice, whose
-/// Aventador is the one that is liked best.
+/// Aventador is the one that is liked best.  From behind, the LFA is the mean of Gran
+/// Turismo 7's and of one filmed from outside; the cabins of the first two are
+/// the real ones.
 const KNOWN: [(&str, [[f64; BANDS]; 2]); 3] = [
-    ("lfa", [[-27.2, -17.1, -10.1, -5.6, -4.1, -7.0, -17.4, -30.5], [-30.7, -18.1, -10.7, -6.8, -5.6, -4.1, -15.1, -27.7]]),
-    ("murcielago", [[-32.8, -18.5, -8.6, -3.8, -5.2, -9.6, -16.5, -27.0], [-25.8, -15.3, -8.7, -5.2, -5.8, -7.4, -11.2, -20.3]]),
-    ("aventador", [[-24.0, -11.5, -8.5, -6.0, -7.6, -7.5, -13.0, -21.0], [-24.6, -10.6, -8.8, -7.4, -7.8, -7.2, -11.7, -20.4]]),
+    ("lfa", [[-26.5, -16.1, -8.4, -4.9, -5.3, -8.4, -16.2, -27.3], [-22.9, -13.6, -6.7, -4.2, -5.9, -14.5, -22.0, -33.0]]),
+    ("murcielago", [[-30.0, -16.7, -8.0, -4.2, -5.5, -9.3, -15.1, -23.9], [-30.3, -12.8, -6.7, -4.5, -5.4, -11.5, -19.0, -30.2]]),
+    ("aventador", [[-24.0, -11.5, -8.5, -6.0, -7.6, -7.5, -13.0, -21.0], [-25.2, -8.6, -6.5, -5.3, -6.9, -9.5, -15.8, -25.8]]),
 ];
 /// an octave is raised by this much at most: where a car has nothing, there would
 /// be only the gas's hiss to bring up; lowered by twelve
@@ -84,7 +97,7 @@ const RAISE: [f64; BANDS] = [6.0, 8.0, 8.0, 8.0, 8.0, 8.0, 6.0, 4.0];
 const LOWER: f64 = 12.0;
 /// The same for an engine that howls.  What it has in the two lowest octaves is the
 /// crank's own shake: brought up, that is a hum beside the note.
-const RAISE_HOWL: [f64; BANDS] = [1.0, 1.0, 4.0, 8.0, 8.0, 8.0, 8.0, 6.0];
+const RAISE_HOWL: [f64; BANDS] = [1.0, 1.0, 8.0, 8.0, 8.0, 8.0, 8.0, 6.0];
 /// what a bell an octave wide does one and two octaves away, re its centre
 const SPILL: [f64; 2] = [0.19, 0.037];
 
@@ -110,13 +123,14 @@ impl Desk {
             return Desk { curve: 0.0, want: *want, raise };
         }
         let want = std::array::from_fn(|v| {
+            let howl = if v == 1 && !cfg.open_cockpit { &ROOF } else { &HOWL[v] };
             // the three speeds of the silent run, each alike
             let mut e = [0.0; BANDS];
             for share in crate::master::LISTEN {
                 let one: [f64; BANDS] = CENTRE.map(|f| {
                     let x = (((f / hz(share)).log2() + 4.0) * 2.0).clamp(0.0, 17.999);
                     let (i, u) = (x as usize, x.fract());
-                    10f64.powf((HOWL[v][i] + (HOWL[v][i + 1] - HOWL[v][i]) * u) / 10.0)
+                    10f64.powf((howl[i] + (howl[i + 1] - howl[i]) * u) / 10.0)
                 });
                 let all: f64 = one.iter().sum();
                 (0..BANDS).for_each(|i| e[i] += one[i] / all / 3.0);

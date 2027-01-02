@@ -125,7 +125,7 @@ cfg! {
         balance_shaft = false, integrated_manifold = false, is_rotary = false,
         is_w = false, is_radial = false, has_gpf = false, has_cat = true, straight_cut = false,
         real_ball_bearing = false, real_no_balance = false, real_balance = false, real_flap = false, real_no_flap = false,
-        real_no_cat = false,
+        real_no_cat = false, real_plenum = false,
     }
     text {
         gearbox_type = "dct", muffler_type = "reflective", silencer_layout = "", bank_joint = "", gearbox_place = "", heard_like = "", whine_lines = "", wastegate = "internal",
@@ -155,6 +155,7 @@ impl Cfg {
             }
         }
         self.turbo_ball_bearing |= self.real_ball_bearing;
+        self.individual_throttle &= !self.real_plenum;
         self.balance_shaft = (self.balance_shaft || self.real_balance) && !self.real_no_balance;
     }
     pub fn parse(text: &str) -> Result<Cfg, String> {

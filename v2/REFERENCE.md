@@ -231,6 +231,101 @@ now stand at -12 to -18 dB (they were at -2 to -10), the V10s at -9 to -15.  Sti
 high, and nothing found in print that would explain or excuse it: NSX -7, E36 M3 -6.
 The 911s (993 -9, 2.7 RS -7) have unequal pipes on record.
 
+## 4d. Whole cars at full load: the body of the sound, and inside a closed car
+
+Nineteen videos, measured in the page that plays them (nothing saved): spectra of
+8192 samples, 20 a second; engine speed by a comb search as in section 2, only
+frames in which the comb stands 8 dB out of what lies between its teeth, from 3000
+rpm to the redline, the louder two thirds.  Level of the octave round the firing
+frequency times 2^x, dB(A) re the whole.  x = -1 is the octave under the note: half
+the firing order, one bank's firings.
+
+| from outside | -4 | -3.5 | -3 | -2.5 | -2 | -1.5 | **-1** | -0.5 | 0 | 0.5 | 1 | 1.5 | 2 | 2.5 | 3 | 3.5 | 4 | 4.5 | 5 |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| LFA | -36 | -32 | -27 | -23 | -18 | -11 | **-9** | -4 | -3 | -5 | -7 | -8 | -9 | -12 | -15 | -19 | -25 | -32 | -43 |
+| FXX K | -78 | -67 | -53 | -44 | -34 | -13 | **-11** | -5 | -4 | -4 | -5 | -8 | -9 | -12 | -14 | -19 | -26 | -36 | -50 |
+| Enzo | -55 | -45 | -37 | -28 | -22 | -13 | **-10** | -7 | -6 | -4 | -4 | -6 | -8 | -10 | -12 | -18 | -23 | -29 | -37 |
+| LaFerrari (1) | -48 | -36 | -30 | -23 | -14 | -9 | **-8** | -5 | -4 | -5 | -5 | -8 | -10 | -12 | -15 | -19 | -23 | -28 | -37 |
+| Murcielago | -65 | -55 | -36 | -26 | -21 | -12 | **-10** | -5 | -4 | -5 | -6 | -7 | -9 | -11 | -14 | -17 | -22 | -29 | -40 |
+| Aventador | -63 | -52 | -41 | -28 | -19 | -14 | **-12** | -7 | -5 | -4 | -4 | -6 | -8 | -10 | -14 | -20 | -27 | -36 | -50 |
+| Zonda R | -79 | -67 | -55 | -41 | -32 | -20 | **-17** | -6 | -4 | -5 | -5 | -6 | -7 | -9 | -12 | -16 | -22 | -29 | -38 |
+| Carrera GT | -55 | -46 | -35 | -28 | -21 | -12 | **-10** | -5 | -3 | -5 | -5 | -7 | -10 | -14 | -19 | -23 | -28 | -35 | -42 |
+| Huracan Performante | -66 | -57 | -48 | -39 | -28 | -8 | **-7** | -7 | -7 | -6 | -5 | -6 | -7 | -10 | -14 | -17 | -22 | -28 | -36 |
+| 458 | -47 | -33 | -27 | -23 | -20 | -13 | **-11** | -8 | -6 | -5 | -4 | -6 | -7 | -9 | -11 | -13 | -15 | -16 | -18 |
+| 992 GT3 (2) | -64 | -56 | -50 | -39 | -32 | -12 | **-11** | -7 | -6 | -8 | -9 | -7 | -6 | -7 | -8 | -9 | -11 | -16 | -25 |
+| **inside** | | | | | | | | | | | | | | | | | | | |
+| LFA | -32 | -28 | -24 | -21 | -17 | -9 | **-7** | -5 | -3 | -3 | -6 | -11 | -16 | -20 | -23 | -29 | -37 | -45 | -52 |
+| LFA, another (3) | -31 | -27 | -23 | -18 | -16 | -10 | **-8** | -4 | -3 | -5 | -6 | -9 | -15 | -20 | -26 | -31 | -36 | -41 | -47 |
+| FXX K | -53 | -46 | -33 | -28 | -24 | -11 | **-10** | -6 | -4 | -3 | -4 | -8 | -13 | -17 | -20 | -27 | -37 | -44 | -54 |
+| Murcielago (4) | -31 | -25 | -17 | -13 | -10 | -5 | **-4** | -5 | -6 | -8 | -9 | -10 | -13 | -16 | -20 | -27 | -32 | -44 | -50 |
+| M3 E92 | -32 | -27 | -24 | -21 | -16 | -11 | **-9** | -6 | -5 | -5 | -5 | -6 | -9 | -12 | -16 | -20 | -25 | -31 | -39 |
+
+(1) a titanium exhaust on it.  (2) a full Akrapovic system, on a dynamometer.
+(3) binaural, in the driver's ears; not in the target.  (4) a Tubi exhaust on it.
+
+Orders from outside, dB re the whole:
+
+| | 1 | 1.5 | 2 | 2.5 | 3 | 4 | 4.5 | 5 | 6 | 7.5 | 8 | 9 | 10 | 12 |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| LFA | -18 | -15 | -15 | -10 | -17 | -20 | -21 | **-5** | -20 | -22 | -25 | -25 | -16 | -30 |
+| Carrera GT | -17 | -18 | -8 | -11 | -17 | -18 | -18 | **-5** | -22 | -17 | -23 | -22 | -13 | -29 |
+| Huracan | -26 | -20 | -21 | -4 | -18 | -17 | -19 | **-7** | -23 | -14 | -23 | -24 | -15 | -27 |
+| FXX K | -19 | -24 | -17 | -25 | -14 | -26 | -26 | -21 | **-3** | -25 | -25 | -15 | -24 | -8 |
+| Enzo | -21 | -20 | -14 | -16 | -8 | -12 | -22 | -15 | **-7** | -19 | -13 | -11 | -18 | -14 |
+| LaFerrari | -14 | -15 | -17 | -16 | -8 | -19 | -22 | -22 | **-5** | -26 | -25 | -16 | -26 | -10 |
+| Murcielago | -24 | -15 | -15 | -16 | -9 | -15 | -18 | -19 | **-5** | -21 | -22 | -16 | -20 | -13 |
+| Aventador | -30 | -25 | -14 | -22 | -9 | -14 | -22 | -19 | **-5** | -20 | -20 | -12 | -20 | -10 |
+| Zonda R | -40 | -30 | -27 | -27 | -16 | -26 | -25 | -24 | **-5** | -23 | -26 | -15 | -25 | -9 |
+| 458 | -16 | -15 | -6 | -13 | -19 | **-8** | -21 | -23 | -15 | -22 | -11 | -23 | -17 | -18 |
+| 992 GT3 | -25 | -8 | -23 | -22 | **-3** | -23 | -17 | -27 | -15 | -18 | -29 | -16 | -28 | -20 |
+
+What they say:
+
+* **The octave under the note is there**, 7 to 12 dB under the whole (Zonda R: 17).
+  The model had it at 15 to 27.  Two banks that fire evenly and in turn cancel each
+  other in it where they meet, or in the air if each has a tail pipe of its own, and
+  ours met after ways alike to 4 %.  No maker says how unlike they are.  For the cars
+  with one silencer for both, one pair of figures does for all: 6 cm more for one
+  bank, and the other some 3 dB stronger (`_BANKS` in the presets, `uneven` in
+  v2/gas/src/sizes.rs) [D].  By length alone the odd multiples above the note, 7.5 of
+  a V10 and 9 of a V12, come out 4 to 13 dB too strong against the next even one.
+* **Every half order is there**, 15 to 25 dB under the note.  A plenum drawn as one
+  volume makes none of them; it is half a metre long, and each cylinder draws from
+  another place in it (`gallery` in v2/gas/src/intake.rs).  Not in an F1 car: there
+  crank speed would meet the note of that length and be as loud as the engine's own,
+  and the two recorded on board (section 2) have order 1 at -20 and -33.
+* **Inside a closed car the top goes**: 5 dB less than in a game's cockpit an octave
+  and a half above the note, 7 two and a half above it.  That game was what the
+  balance went by until then (`ROOF` in v2/voice/src/tone.rs is the middle of four of
+  these).  Under x = -2 only the lines count: 4 to 9 dB more lies between them, and
+  that is the road and the wind.
+* From outside the curve of section 2's cars and the games' (`HOWL`) holds within
+  2 dB from two octaves under the note to two above.  The GT3's octaves, and an E92
+  M3's filmed from outside (-14 -7 -9 -7 -7 -8 -14 -20 from 63 Hz up), are those of
+  an ordinary car (`LIKED`) within 3 dB.
+
+The octave under the note, recorded | the model before | now (from behind, full load,
+40 to 95 % of the redline, the balance at 80 %):
+
+| LFA | FXX K | Enzo | LaFerrari | Murcielago | Aventador | Zonda R | Carrera GT | Huracan | 458 | GT3 |
+|---|---|---|---|---|---|---|---|---|---|---|
+| -9 -23 -14 | -11 -16 -11 | -10 -26 -10 | -8 -22 -9 | -10 -15 -10 | -12 -15 -13 | -17 -21 -18 | -10 -15 -13 | -7 -9 -6 | -11 -27 -12 | -11 -15 -10 |
+
+The LFA's stays 5 dB short: in the recorded one orders 2, 3 and 3.5 stand at -15 to
+-17 as well, ours has them at -24 to -27, and a header uneven enough to make them
+makes too much of them elsewhere (`_HEADERS` in the presets).
+
+What they cannot say: what the camera's gain and its microphone did; levels; how
+far off the car was; anything above 10 kHz.  Most are several sections, some several
+cars, of one film.
+
+Films (youtube.com/watch?v=): LFA aI-ionZEtZo (both), i_ExwXF-mDY (3), bpv7N8smafY (a
+low cut in it, not used); FXX K 1z0MGc5LQso, inside GfqiHK-4RW0; Enzo 0VRl3rNdB1I;
+LaFerrari sPoB8S2PWc0; Murcielago dJ7ftIpP3OM, inside WD3tTPLemeE; Aventador rqEEgeRq3kk;
+Zonda R QNUjNME19dc; Carrera GT rHiIFeBi6GU; Huracan nA8hGwd9dU4; 458 4B3nGVJWmPg; 992 GT3
+uZh4TtqR8M8; M3 E92 inside v44ad7oBtpg, outside 6cYxvnJ2Gd4; R8 V10 X6akmRLRN4s and Integra
+Type R DC2 Jc4i8is-NlE (looked at, no target taken).
+
 ## 5. The audit
 
 `python tools/v2_audit.py aven,a3` puts cars through these targets (six cars in

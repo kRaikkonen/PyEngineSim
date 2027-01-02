@@ -74,7 +74,8 @@ export class Car {
     // the water warms while the car stands and works; the thermostat and the air of the road hold it, else the fan comes in
     if (this.coolant > 97) this.fan = true; else if (this.coolant < 93) this.fan = false;
     this.coolant += dt * (this.on ? (0.1 + 0.9 * this.pedal * this.rpm / top) * 0.9 - (this.fan ? 0.5 : 0) - Math.max(0, this.coolant - 86) * (0.004 + 0.004 * this.v) : (70 - this.coolant) * 0.002);
-    const foot = this.shift ? (this.shift.up ? (box.foot && this.shift.t < 0.62 * this.shift.long ? 0 : pedal) : (this.shift.t < 0.6 * this.shift.long ? 0.7 : 0)) : pedal;
+    // (who floors it gets a lower gear under power: the engine pulls itself up to the new revs; else a short dab of gas)
+    const foot = this.shift ? (this.shift.up ? (box.foot && this.shift.t < 0.62 * this.shift.long ? 0 : pedal) : pedal > 0.5 ? pedal : (this.shift.t < 0.6 * this.shift.long ? 0.7 : 0)) : pedal;
     this.pedal += clamp(foot - this.pedal, -22 * dt, 20 * dt); this.eager = pedal > this.eager ? pedal : Math.max(0, this.eager - dt / 5); this.holding = false;
     if (!this.on) {
       this.rpm = Math.max(0, this.rpm - dt * (0.6 * idle + (this.broken ? 9 : 1.6) * this.rpm)); this.cut = false;
@@ -94,7 +95,7 @@ export class Car {
       const s = this.shift;
       s.t += dt;
       const u = Math.min(1, s.t / s.long), goal = this.rpmIn(s.to);
-      this.rpm = s.from + (goal - s.from) * u * u * (3 - 2 * u);
+      this.rpm = s.from + (Math.max(goal, idle) - s.from) * u * u * (3 - 2 * u); // (at a standstill the clutch stays open)
       this.cut = s.up && !box.foot && this.kind !== 'at' && u < 0.85;
       this.clutch = box.foot || !s.up ? 0 : 1;
       // dragged up to speed by the wheels: the car jerks
@@ -111,10 +112,11 @@ export class Car {
       this.cut = this.limiter(dt, at, 0.05 * at); const t = this.cut ? -1.6 * this.drag(this.rpm) : this.torque(this.rpm, f) * 0.55; this.rpm = Math.max(0.8 * idle, this.rpm + t / c.flywheel_inertia * 30 / PI * dt); return;
     }
     if (this.gear && !this.prop && (this.clutch < 1 || wheel < 1.1 * idle)) {
-      // the clutch slips until car and engine agree
-      const go = f > 0.02 && !brake, flare = this.kind === 'at' ? 2.9 : 2.2;
-      const hold = Math.max(go ? (1.5 + flare * f) * idle : idle, wheel);
-      this.rpm += (Math.min(hold, Math.max(0.6 * top, wheel)) - this.rpm) * Math.min(1, dt / 0.12);
+      // The clutch slips until car and engine agree; flat out the tyres do as well.  Off at `bite`, and from there
+      // the revs climb all the way to where the slip ends (`meet`), instead of hanging until the car has caught up.
+      const go = f > 0.02 && !brake, low = 1.5 * idle, bite = low + f ** 1.5 * Math.max(0, 0.42 * top - low), meet = bite * (1.35 + 0.85 * f * f);
+      const hold = go ? Math.max(wheel, bite + wheel * (1 - bite / meet)) : Math.max(idle, wheel);
+      this.rpm += (hold - this.rpm) * Math.min(1, dt / 0.07);
       const pull = go ? Math.min(this.torque(this.rpm, f) * this.ratio(this.gear) * 0.9 * (this.kind === 'at' ? 1.35 : 1) / c.wheel_radius, this.grip) : 0;
       this.v = Math.max(0, this.v + dt * ((Math.max(pull, 0) - (this.v > 0.1 ? road : 0)) / c.vehicle_mass - slow));
       this.clutch = wheel >= 0.97 * this.rpm && wheel > 1.1 * idle ? 1 : clamp(wheel / this.rpm, 0.1, 0.95);
@@ -126,19 +128,24 @@ export class Car {
       // the drive line is a spring: the limiter shakes the revs more than the car
       this.sag = (this.sag || 0) + ((this.cut ? -this.back * 1.15 : 0) - (this.sag || 0)) * Math.min(1, dt / 0.028); this.rpm = this.rpmIn(this.gear) + this.sag;
     } else {
-      const load = this.prop ? this.torqueAt(top) * (this.rpm / top) ** 2 : 0;
-      this.cut = this.limiter(dt) && f > 0.05; const w = (this.cut ? -1.5 * this.drag(this.rpm) : this.torque(this.rpm, f)) - load;
+      // Free of its load: the clutch and the shaft behind it turn along, the manifold has to fill first, and the
+      // computer holds back.  An LFA takes 0.6 s from idle to 9000 (Lexus), half of what its torque would do.
+      // (a turbo engine without boost is as slow as that already)
+      const load = this.prop ? this.torqueAt(top) * (this.rpm / top) ** 2 : 0, free = this.prop || this.turbo ? 1 : c.open_cockpit ? 0.75 : 0.5;
+      this.cut = this.limiter(dt) && f > 0.05; let w = (this.cut ? -1.5 * this.drag(this.rpm) : this.torque(this.rpm, f)) - load; if (w > 0) w *= free;
       this.rpm += w / c.flywheel_inertia * 30 / PI * dt;
       if (f < 0.02 && this.rpm < 1.6 * idle) this.rpm += dt * (w / c.flywheel_inertia * -30 / PI + (idle - this.rpm) / 0.3);
       this.v = Math.max(0, this.v - dt * (road / c.vehicle_mass * (this.v > 0.1 ? 1 : 0) + slow)); this.rpm = Math.min(this.rpm, 1.01 * top);
     }
     this.hurt(dt); if (!this.on) return;
-    if (this.auto && !this.prop && this.gear && this.clutch === 1 && this.rest > 0.35) {
+    // (nor does it stay in a high gear with the clutch slipping)
+    if (this.auto && !this.prop && this.gear && (this.clutch === 1 || this.gear > 1) && this.rest > (this.kind === 'seq' && pedal > 0.75 ? 0.05 : 0.35)) {
       const low = Math.max(0.36 * top, 1.8 * idle), up = low + (this.upAt - low) * clamp(Math.max(f, this.eager) / 0.8, 0, 1) ** 1.3;
-      const lower = this.gear > 1 ? this.rpmIn(this.gear - 1) : Infinity;
+      const lower = this.gear > 1 ? this.rpmIn(this.gear - 1) : Infinity, flat = Math.max(f, pedal);
       // off the gas it keeps the gear, so that the overrun can be heard; only a calm driver is shifted up
-      if (this.gear < this.gears && this.rpm > up && (f > 0.06 || this.rpm > 0.985 * top || this.eager < 0.04)) this.to(this.gear + 1);
-      else if (lower < (f > 0.75 ? 0.78 : f < 0.02 && brake ? 0.72 : 0.33) * top) { let g = this.gear - 1; if (!box.foot) while (g > 1 && f > 0.85 && this.rpmIn(g - 1) < 0.72 * top) g--; this.to(g); }
+      if (this.clutch === 1 && this.gear < this.gears && this.rpm > up && (f > 0.06 || this.rpm > 0.985 * top || this.eager < 0.04)) this.to(this.gear + 1);
+      // floored: straight into the gear that pulls, not one after the other (only a racing box has to go through them)
+      else if (lower < (flat > 0.75 ? 0.78 : f < 0.02 && brake ? 0.72 : 0.33) * top) { let g = this.gear - 1; if (this.kind !== 'seq') while (g > 1 && flat > 0.75 && this.rpmIn(g - 1) < 0.72 * top) g--; this.to(g); }
     }
   }
   /** beyond the redline the valves float; well beyond it something breaks */

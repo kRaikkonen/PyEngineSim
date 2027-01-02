@@ -3601,9 +3601,12 @@ _HEADERS = {
     # equal-length runners [S] mag.lexus.co.uk/a-closer-look-inside-the-lfas-v10;
     # equal to within +-40 mm [S] motor-fan.jp/article/15180.  That is the limit: an
     # LFA recorded for Gran Turismo 7 has order 7, which uneven pipes make, 19 dB under
-    # order 5, and +-12 mm give that [D].
-    "5": dict(header_equal=1.0, header_spread_mm=12.0),
-    "lfax": dict(header_equal=1.0, header_spread_mm=12.0),
+    # order 5: +-12 mm would do.  One filmed from outside (v2/REFERENCE.md, 4d) has it at
+    # -20, and orders 1.5 to 3.5 at -15 to -17, which would take all the +-40 and more;
+    # but with +-20 an eighth of its sound at 7650 rpm is off the multiples of 2.5
+    # already, and more is not a V10's (v2/gas/tests/engine.rs) [D].
+    "5": dict(header_equal=1.0, header_spread_mm=20.0),
+    "lfax": dict(header_equal=1.0, header_spread_mm=20.0),
     # Four manifolds to an engine: left front, left rear, right front, right rear
     # [S] parts catalogues of the LP640 and the LP700-4, eurospares.co.uk
     "6": dict(header_layout="4-2-1"),
@@ -3630,6 +3633,9 @@ _HEADERS = {
     # "equal-length 6-into-1 exhaust system ... hydroformed using Inconel" [S]
     # ferrari.com/en-EN/auto/laferrari
     "lafe": dict(header_layout="4-1", header_equal=1.0),
+    # the same engine, without silencers; a manifold reworked and polished, which is
+    # a plenum, no throttle per cylinder [S] ferrari.com/en-US/auto/fxx-k
+    "fxxk": dict(header_layout="4-1", header_equal=1.0, real_plenum=True),
     # "fan-type manifolds (5 in 1) provide each cylinder with exactly the same
     # length" [S] workshop-manuals.com, S85B50 engine, E60 M5
     "e60m5": dict(header_layout="4-1", header_equal=1.0),
@@ -3673,10 +3679,15 @@ _SILENCERS = {
     # inside.68558: what the rule gives it.
     # viper: out at the sills, one box a side and no room for a second [D].
     "viper": dict(silencer_layout="none+chambered"),
+    # 5, lfax: a small silencer in each pipe, then the main one: shut below 3000
+    # rpm, through "multiple chambers"; above, past them into "a single resonance
+    # chamber" [S] Lexus press kit 2009, p. 19.  Chambers, then, and no wool.  The
+    # small ones are left out: with them, packed, the octave round 2 kHz falls 4 dB
+    # under that of a recorded car, without them all from 500 Hz to 8 kHz are
+    # within 3 dB (v2/REFERENCE.md, 4d) [D].
+    "5": dict(silencer_layout="none+chambered"),
+    "lfax": dict(silencer_layout="none+chambered"),
     # Known, but the model has no such box: left to the rule.
-    #   5, lfax: a small silencer in each pipe, then the main one: shut below 3000
-    #   rpm, through "multiple chambers"; above, past them into "a single resonance
-    #   chamber" [S] Lexus press kit 2009, p. 19
     # gdb: two chambers in one STI [excerpt of mnsubaru.com/threads/24863], packed
     # in another's: not settled.
     # One box, both banks.  Flaps shut: a 1.75 in way through six chambers with
@@ -3685,7 +3696,35 @@ _SILENCERS = {
     # development-992-gt3-factory-exhaust-system-explained.  Open is what one
     # hears, and "packed" is the nearest thing to it here [D].  (No speed for the
     # flap: a number there makes it deaf to the pedal, and it is not.)
-    "gt3": dict(silencer_layout="none+packed"),
+    # And a small one before it: the catalysts' cans and what follows them.  Without
+    # it order 6 is louder than the firing order; a 992 GT3 on a dynamometer, with
+    # an Akrapovic system (v2/REFERENCE.md, 4d), has order 3 on top, 1.5 at -8, 6 at
+    # -15, and so it is with both [D].
+    "gt3": dict(silencer_layout="packed+packed"),
+    "991rs": dict(silencer_layout="packed+packed"),
+}
+# How much longer one bank's way to the joint (or out) is than the other's (m).
+# Banks that fire evenly and in turn cancel each other's odd multiples where they
+# meet, all of them if the ways are alike: what goes is the octave under the note,
+# the body of the sound.  Built alike to 4 % these had it at -15 to -27 dB re the
+# whole; recorded from outside at full load it stands at -7 to -12
+# (v2/REFERENCE.md, 4d).
+#
+# One silencer for both banks: 6 cm, with one bank some 3 dB stronger than the other
+# (`uneven` in v2/gas/src/sizes.rs), and a 458, an Enzo, a LaFerrari, a Murcielago, an
+# Aventador and a Huracan come within 2 dB of their recordings, a Carrera GT within
+# 4, by the one figure.  No maker gives it [D].  The last four have no recording:
+# what brings them to where the others are.
+#
+# A tail pipe a side: the FXX K and the Zonda R by their own recordings (-11, and
+# -17), the rest to the mean of all [D].
+_BANKS = {
+    "5": 0.06, "lfax": 0.06, "4": 0.06, "enzo": 0.06, "lafe": 0.06, "cgt": 0.06, "hura": 0.06,
+    "countach": 0.06, "zonda": 0.10, "mf1": 0.15, "diablo": 0.15,
+    "fxxk": 0.11, "zondar": 0.05,
+    "f50gt": 0.15, "917": 0.20, "clkgtr": 0.20, "w154": 0.25, "atomv8": 0.25,
+    "m3gtr": 0.20, "gt350r": 0.20, "f355": 0.12, "918": 0.15, "speed12": 0.25,
+    "vulcan": 0.20, "valk": 0.13,
 }
 # Figures of the real car that the classic's fields do not have.
 _AS_BUILT = {
@@ -3719,18 +3758,19 @@ _AS_BUILT = {
     # to the Aventador [S] autozine.org/countach/countach_5.htm.
     # 6, held against recordings of an LP640 in Gran Turismo 7 and of the SV in
     # The Crew Motorfest [D]: lines at 19.5, 22, 28.5 and 37.5 times crank speed in
-    # every gear (the whine); order 3 some 9 dB under order 6, which two banks have
-    # that meet after ways 6 cm apart; order 4.5 some 10 dB under it: 13 cm between
-    # the ways of a bank's two manifolds.
+    # every gear (the whine); order 4.5 some 10 dB under order 6: 13 cm between the
+    # ways of a bank's two manifolds.  Order 3 is some 9 dB under it there, and some 5
+    # in a car filmed from outside (v2/REFERENCE.md, 4d): 6 cm, as in `_BANKS`.
     # aven, asked for with the older voice's in the ear: that one's saw is its banks
     # out of step, 9 degrees of crank, which fills in orders 3, 9 and 15 between 6, 12
     # and 18.  A recorded one (v2/REFERENCE.md) has them nearly alike (order 3 at -26 re
-    # order 6, 4.5 at -18: 0 and 5 cm).  8 cm, 5 degrees at 6500 rpm, stands between
-    # the two: a choice, not a measurement [D].
+    # order 6, 4.5 at -18: 0 and 5 cm); another, filmed from outside (4d there), has
+    # order 3 as loud as order 6 below 5000 rpm and 4 dB under it above.  6 cm as
+    # in `_BANKS`, and there it comes out.
     "6": dict(bank_joint="box", bank_offset_m=0.06, manifold_offset_m=0.13,
               gearbox_place="ahead",
               whine_lines="19.5 22:-5 28.5:-13 37.5:-17", heard_like="murcielago"),
-    "aven": dict(bank_joint="box", bank_offset_m=0.08, manifold_offset_m=0.08,
+    "aven": dict(bank_joint="box", bank_offset_m=0.06, manifold_offset_m=0.08,
                  gearbox_place="ahead", heard_like="aventador"),
     "4": dict(bank_joint="box"),
     # The first wheel of the cam drive is weighted on one side against the crank's
@@ -4002,6 +4042,8 @@ def _annotate(key, eng):
         eng.power_limit_kw = hp * 0.7457
     if not eng.variable_valve and key in _VARIABLE_VALVE:
         eng.variable_valve = _VARIABLE_VALVE[key]
+    if key in _BANKS:                               # V2 only, see there
+        eng.bank_offset_m = _BANKS[key]
     for table in (_VALVE_GEAR, _HEADERS, _SILENCERS, _AS_BUILT):   # V2 only, see there
         for field, value in table.get(key, {}).items():
             setattr(eng, field, value)

@@ -123,8 +123,9 @@ fn equal_enough_goes_by_speed_without_a_step() {
     let mean = s.primary.iter().sum::<f64>() / s.primary.len() as f64;
     let most = s.primary.iter().map(|l| (l - mean).abs()).fold(0.0, f64::max);
     println!("LFA: {:.0} mm +-{:.0}", 1e3 * mean, 1e3 * most);
-    // (+-40 is what the maker allows, +-12 what its recorded order 7 says)
-    assert!(most > 0.010 && most < 0.014, "{most}");
+    // (+-40 is what the maker allows; order 7 of a game's recording would do with
+    // +-12, a car filmed from outside wants more: see _HEADERS in the presets)
+    assert!(most > 0.018 && most < 0.022, "{most}");
 }
 
 /// Three and three along a bank, each with its own manifold, meet after ways that
