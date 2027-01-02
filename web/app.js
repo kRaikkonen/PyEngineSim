@@ -9,7 +9,9 @@ import { WORDS } from './src/words.js';
 
 const $ = (id) => document.getElementById(id), clamp = (x, a, b) => Math.min(b, Math.max(a, x));
 const kept = (() => { try { return JSON.parse(localStorage.getItem('pyenginesim') || '{}'); } catch { return {}; } })();
-const S = { car: kept.car || 'ek9', view: kept.view ?? 0, layers: kept.layers || [0, 0, 0, 0], volume: kept.volume ?? 1, tone: kept.tone ?? 80, auto: kept.auto ?? true, mode: kept.lines ? kept.mode ?? 2 : 2, lines: 1, around: false, place: kept.place ?? 1, mods: kept.mods || {}, onlySound: !!kept.onlySound, lang: kept.lang || (navigator.language.startsWith('zh') ? 'zh' : 'en') };
+// Chinese where the system is set to Chinese, English everywhere else; only the language key overrules that, and only that is kept
+const tongue = () => (WORDS[kept.picked] ? kept.picked : /^(zh|yue|cmn)\b/i.test(navigator.language) ? 'zh' : 'en');
+const S = { car: kept.car || 'ek9', view: kept.view ?? 0, layers: kept.layers || [0, 0, 0, 0], volume: kept.volume ?? 1, tone: kept.tone ?? 80, auto: kept.auto ?? true, mode: kept.lines ? kept.mode ?? 2 : 2, lines: 1, around: false, place: kept.place ?? 1, mods: kept.mods || {}, onlySound: !!kept.onlySound, picked: kept.picked, lang: tongue() };
 const keep = () => { try { localStorage.setItem('pyenginesim', JSON.stringify(S)); } catch { /* private window */ } };
 let W = WORDS[S.lang], fleet, car, demo = null, status = new Float32Array(21), note = '', noteUntil = 0;
 const ask = { gas: 0, brake: 0 }, held = { gas: 0, brake: 0 };
@@ -195,13 +197,13 @@ function faders() {
 }
 const mixer = () => { menu(false); faders(); $('mixer').showModal(); };
 $('flat').onclick = () => { S.layers = [0, 0, 0, 0]; S.volume = 1; S.tone = 80; keep(); worker.postMessage(balance()); faders(); };
-$('lang').onclick = () => { S.lang = S.lang === 'zh' ? 'en' : 'zh'; W = WORDS[S.lang]; keep(); words(); panels.show(panels.name); };
+$('lang').onclick = () => { S.lang = S.picked = S.lang === 'zh' ? 'en' : 'zh'; W = WORDS[S.lang]; keep(); words(); panels.show(panels.name); };
 for (const d of document.querySelectorAll('dialog')) d.addEventListener('click', (e) => { if (e.target === d) d.close(); });
 for (const d of document.querySelectorAll('dialog')) d.addEventListener('close', () => setTimeout(() => document.activeElement?.blur()));
 
 // ---------------------------------------------------------------- the words on the keys
 function words() {
-  document.documentElement.lang = S.lang;
+  document.documentElement.lang = S.lang; $('engine').setAttribute('aria-label', W.picture);
   const B = (t, on, f) => { const b = el('button', { textContent: t, onclick: f }); if (on !== null) b.setAttribute('aria-pressed', on); return b; }, set = (id, t, on) => { const b = $(id); if (b.textContent !== t) b.textContent = t; if (on !== undefined) b.setAttribute('aria-pressed', on); };
   $('tools').replaceChildren(...Object.entries(W.tools).map(([k, t]) => B(t, panels.name === k, () => open(k))), B(W.mix, null, mixer));
   $('views').replaceChildren(...W.views.map((t, i) => B(t, i === S.view, () => look(i))));
