@@ -1,12 +1,18 @@
 //! Filters whose response is GIVEN (a transmission loss, a screen, a
 //! directivity) and has to be realised cheaply: a chain of four first-order
-//! shelves fitted to five points of the wanted magnitude.  Smooth curves only,
-//! which is what panels, edges and air do away from their modes.
+//! shelves, their corners and steps fitted to the wanted magnitude from 50 Hz to
+//! 12.7 kHz.  Smooth curves only, which is what panels, edges and air do away from
+//! their modes.
 
 use std::f64::consts::PI;
 
+/// where the shelves start from (Hz), and the points that set them there
 const CORNER: [f64; 4] = [100.0, 400.0, 1600.0, 6200.0];
 const POINT: [f64; 5] = [50.0, 200.0, 800.0, 3200.0, 12_000.0];
+/// ... and from there least squares over this many thirds of an octave from 50 Hz up
+const THIRDS: usize = 25;
+/// what lies this much under the loudest need not be met as closely (dB)
+const DEEP: f64 = 24.0;
 
 #[derive(Clone, Copy, Debug)]
 pub struct Shape {
@@ -19,26 +25,85 @@ pub struct Shape {
 impl Shape {
     /// `mag(f)`: wanted amplitude ratio at f Hz.
     pub fn fit(mag: impl Fn(f64) -> f64, sr: f64) -> Shape {
-        let pts = POINT.map(|f| f.min(0.42 * sr));
-        let want = pts.map(|f| 20.0 * mag(f).max(1e-6).log10());
-        // unknowns in dB: overall gain, then each shelf's step
-        let mut x = [want[0], want[1] - want[0], want[2] - want[1], want[3] - want[2], want[4] - want[3]];
+        let db = |f: f64| 20.0 * mag(f).max(1e-6).log10();
+        let at: [f64; THIRDS] = std::array::from_fn(|i| (50.0 * 2f64.powf(i as f64 / 3.0)).min(0.42 * sr));
+        let want = at.map(db);
+        let top = want.iter().cloned().fold(f64::MIN, f64::max);
+        let weight = want.map(|w| 10f64.powf((w - top + DEEP).min(0.0) / 20.0));
+        let cos = at.map(|f| (2.0 * PI * f / sr).cos());
+        let off = |x: &[f64; 9]| -> [f64; THIRDS] {
+            let c = Self::corners(x, sr);
+            std::array::from_fn(|i| weight[i] * (want[i] - Self::level(&c, cos[i])))
+        };
+        let sum = |e: &[f64; THIRDS]| e.iter().map(|e| e * e).sum::<f64>();
+        let mut x = Self::start(POINT.map(|f| db(f.min(0.42 * sr))), sr);
+        let mut e = off(&x);
+        // Levenberg and Marquardt
+        let mut stiff = 1e-2;
+        for _ in 0..40 {
+            let slope: [[f64; THIRDS]; 9] = std::array::from_fn(|j| {
+                let mut y = x;
+                y[j] += 0.01;
+                let o = off(&y);
+                std::array::from_fn(|i| (e[i] - o[i]) / 0.01)
+            });
+            let mut m = [[0.0; 10]; 9];
+            for j in 0..9 {
+                for k in 0..9 {
+                    m[j][k] = (0..THIRDS).map(|i| slope[j][i] * slope[k][i]).sum();
+                }
+                m[j][j] += stiff * (m[j][j] + 1e-3);
+                m[j][9] = (0..THIRDS).map(|i| slope[j][i] * e[i]).sum();
+            }
+            let Some(d) = solve(m) else { break };
+            let mut y = x;
+            for j in 0..9 {
+                y[j] += d[j];
+            }
+            (1..5).for_each(|j| y[j] = y[j].clamp(-36.0, 36.0));
+            (5..9).for_each(|j| y[j] = y[j].clamp(5.0, (0.4 * sr).log2()));
+            let o = off(&y);
+            let (now, new) = (sum(&e), sum(&o));
+            if new < now {
+                (x, e) = (y, o);
+                stiff = (stiff * 0.3).max(1e-7);
+                if now - new < 1e-4 * now || new < 1e-3 {
+                    break;
+                }
+            } else {
+                stiff *= 10.0;
+                if stiff > 1e6 {
+                    break;
+                }
+            }
+        }
+        let c = Self::corners(&x, sr);
+        Shape { b0: c.map(|c| c[0] as f32), b1: c.map(|c| c[1] as f32), a1: c.map(|c| c[2] as f32), z: [0.0; 4] }
+    }
+
+    /// Shelves at the fixed corners through the five points: gain and steps in dB,
+    /// then the corners in octaves of 1 Hz.
+    fn start(want: [f64; 5], sr: f64) -> [f64; 9] {
+        let mut x = [0.0; 9];
+        x[0] = want[0];
+        (1..5).for_each(|k| x[k] = want[k] - want[k - 1]);
+        (5..9).for_each(|k| x[k] = CORNER[k - 5].min(0.4 * sr).log2());
+        let cos = POINT.map(|f| (2.0 * PI * f.min(0.42 * sr) / sr).cos());
+        let level = |x: &[f64; 9]| {
+            let c = Self::corners(x, sr);
+            cos.map(|w| Self::level(&c, w))
+        };
         for _ in 0..12 {
-            let base = pts.map(|f| Self::design(&x, sr).db(f, sr));
-            let err: [f64; 5] = std::array::from_fn(|i| want[i] - base[i]);
-            let mut m = [[0.0f64; 6]; 5];
+            let base = level(&x);
+            let mut m = [[0.0; 6]; 5];
             for j in 0..5 {
                 let mut y = x;
                 y[j] += 0.1;
-                let d = Self::design(&y, sr);
-                for i in 0..5 {
-                    m[i][j] = (d.db(pts[i], sr) - base[i]) / 0.1;
-                }
+                let d = level(&y);
+                (0..5).for_each(|i| m[i][j] = (d[i] - base[i]) / 0.1);
+                m[j][5] = want[j] - base[j];
             }
-            for i in 0..5 {
-                m[i][5] = err[i];
-            }
-            let Some(dx) = solve5(m) else { break };
+            let Some(dx) = solve(m) else { break };
             for j in 0..5 {
                 x[j] += dx[j].clamp(-8.0, 8.0);
                 if j > 0 {
@@ -46,22 +111,24 @@ impl Shape {
                 }
             }
         }
-        Self::design(&x, sr)
+        x
     }
 
-    fn design(x: &[f64; 5], sr: f64) -> Shape {
-        let mut s = Shape { b0: [0.0; 4], b1: [0.0; 4], a1: [0.0; 4], z: [0.0; 4] };
-        for k in 0..4 {
+    /// b0, b1, a1 of each shelf
+    fn corners(x: &[f64; 9], sr: f64) -> [[f64; 3]; 4] {
+        std::array::from_fn(|k| {
             let r = 10f64.powf(x[k + 1] / 40.0);
             // zero at fc/r, pole at fc*r: unity below, r^2 above
-            let w = (PI * CORNER[k].min(0.4 * sr) / sr).tan();
+            let w = (PI * 2f64.powf(x[k + 5]).min(0.4 * sr) / sr).tan();
             let (wz, wp) = (w / r, w * r);
             let g = if k == 0 { 10f64.powf(x[0] / 20.0) } else { 1.0 } * wp / wz;
-            s.b0[k] = (g * (1.0 + wz) / (1.0 + wp)) as f32;
-            s.b1[k] = (g * (wz - 1.0) / (1.0 + wp)) as f32;
-            s.a1[k] = ((wp - 1.0) / (1.0 + wp)) as f32;
-        }
-        s
+            [g * (1.0 + wz) / (1.0 + wp), g * (wz - 1.0) / (1.0 + wp), (wp - 1.0) / (1.0 + wp)]
+        })
+    }
+    /// dB there
+    fn level(c: &[[f64; 3]; 4], cos: f64) -> f64 {
+        let m = |b0: f64, b1: f64| b0 * b0 + b1 * b1 + 2.0 * b0 * b1 * cos;
+        10.0 * c.iter().map(|c| m(c[0], c[1]) / m(1.0, c[2])).product::<f64>().max(1e-30).log10()
     }
 
     /// Response in dB at f (for the fit and the tests).
@@ -89,23 +156,24 @@ impl Shape {
     }
 }
 
-fn solve5(mut m: [[f64; 6]; 5]) -> Option<[f64; 5]> {
-    for i in 0..5 {
-        let p = (i..5).max_by(|a, b| m[*a][i].abs().total_cmp(&m[*b][i].abs()))?;
+/// Gauss and Jordan: `m` with the right side as its last column.
+fn solve<const N: usize, const M: usize>(mut m: [[f64; M]; N]) -> Option<[f64; N]> {
+    for i in 0..N {
+        let p = (i..N).max_by(|a, b| m[*a][i].abs().total_cmp(&m[*b][i].abs()))?;
         m.swap(i, p);
-        if m[i][i].abs() < 1e-9 {
+        if m[i][i].abs() < 1e-12 {
             return None;
         }
-        for r in 0..5 {
+        for r in 0..N {
             if r != i {
                 let k = m[r][i] / m[i][i];
-                for c in i..6 {
+                for c in i..M {
                     m[r][c] -= k * m[i][c];
                 }
             }
         }
     }
-    Some(std::array::from_fn(|i| m[i][5] / m[i][i]))
+    Some(std::array::from_fn(|i| m[i][M - 1] / m[i][i]))
 }
 
 /// A mass on a spring, driven by a force: H(s) = s / (s^2 + 2 z w s + w^2),
@@ -233,7 +301,7 @@ mod tests {
                 let s = Shape::fit(c, sr);
                 for f in [60.0, 200.0, 500.0, 1000.0, 3000.0, 8000.0] {
                     let e = s.db(f, sr) - 20.0 * c(f).log10();
-                    assert!(e.abs() < 1.6, "sr {sr} f {f}: {e:.2} dB");
+                    assert!(e.abs() < 0.6, "sr {sr} f {f}: {e:.2} dB");
                 }
             }
         }

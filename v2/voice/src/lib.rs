@@ -81,6 +81,16 @@ impl Core {
     }
 }
 
+/// A car and an ear for it.  The ear takes the mouths as wide as the gas has them:
+/// the cfg's radius, which is all `Rig` knows, is a header's.
+pub fn together(cfg: &Cfg, rig: &Rig, sr: f64) -> (Core, Listener) {
+    let core = Core::new(cfg, rig, sr);
+    let mut rig = rig.clone();
+    rig.tips.iter_mut().zip(core.gas.mouths()).for_each(|(t, r)| t.radius = r);
+    let ear = Listener::new(cfg, &rig, sr);
+    (core, ear)
+}
+
 pub struct Voice {
     core: Core,
     drive: Drive,
@@ -108,8 +118,8 @@ impl Voice {
         // levels are the car's as it was built: a louder exhaust is a louder one
         let mut stock = cfg.clone();
         stock.exhaust_design = None;
-        let cal = Calibration::run(&stock, &Rig::new(&stock), sr, None);
-        let now = cfg.exhaust_design.is_some().then(|| Calibration::run(cfg, &rig, sr, Some(&cal.own)));
+        let cal = Calibration::run(&stock, &Rig::new(&stock), sr);
+        let now = cfg.exhaust_design.is_some().then(|| Calibration::run(cfg, &rig, sr));
         let mut v = Voice::with(cfg, rig, Some(cal), sr);
         if let Some(now) = now {
             v.compare(&now);
@@ -123,8 +133,8 @@ impl Voice {
         self.master.compare(was, now);
         was.louder(now, (self.master.amount >= 0.5) as usize, self.listener.view() as usize)
     }
-    /// How much the sound is balanced like a record: 0 not at all .. 1 (see
-    /// `tone`).
+    /// How much of what a quiet room takes from the sound is given back: 0 none of
+    /// it .. 1 (see `tone`).
     pub fn set_tone(&mut self, amount: f32) {
         if amount.is_finite() {
             self.master.amount = amount.clamp(0.0, 1.5);
@@ -147,10 +157,10 @@ impl Voice {
         v
     }
     fn with(cfg: &Cfg, rig: Rig, calibration: Option<Calibration>, sr: f64) -> Voice {
-        let mut listener = Listener::new(cfg, &rig, sr);
+        let (core, mut listener) = together(cfg, &rig, sr);
         listener.start_in(place::DEFAULT);
         Voice {
-            core: Core::new(cfg, &rig, sr),
+            core,
             drive: Drive::default(),
             rpm: Track::new(true, 0.003, sr),
             pedal: Track::new(false, 0.002, sr),

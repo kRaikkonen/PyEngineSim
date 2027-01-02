@@ -124,7 +124,7 @@ impl Walls {
         let (wall, ceiling, end) = match &self.hull {
             Hull::Street { front, height } => {
                 let w = Along { verge: [4.0, 7.0], verge_back: 0.0, front: *front, height: *height, built: 1.0 };
-                let v = w.returns((from[1] - ear[1]).abs()).1;
+                let v = w.returns((from[1] - ear[1]).abs(), ear[0] - from[0]).1;
                 return v.into_iter().map(|[r, s, g]| [r, s, g * crate::scene::OVER_ROAD]).collect();
             }
             Hull::Tube { wall, ceiling } => (wall, *ceiling, None),

@@ -86,6 +86,10 @@ fn name_seed(name: &str) -> u64 {
 }
 
 impl Gas {
+    /// Radius of each tail pipe's mouth (m), in the order of the rig's.
+    pub fn mouths(&self) -> Vec<f64> {
+        self.exhaust.mouths()
+    }
     pub fn new(cfg: &Cfg, rig: &Rig, sr: f64) -> Gas {
         let sizes = Sizes::new(cfg, rig);
         let train = Valvetrain::new(cfg, rig);

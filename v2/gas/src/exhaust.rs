@@ -41,6 +41,12 @@ const PATCHY: f64 = 0.3;
 const PACKING_PAST: f64 = 1000.0;
 const PATCH_PAST: f64 = 0.12;
 const PACK_THICKNESS: f64 = 0.042;
+/// Friction factor of a perforated tube over that of a smooth one: 0.0304 + 0.15 x the
+/// open share of its wall (measured, COMSOL Conference 2015), 0.3 of it open, less
+/// 0.02.  And what costs pressure there makes noise like any other edge: with it a
+/// packed silencer of 28 mm blown with cold air is within 2 dB(A) of the measured
+/// 52, 63 and 71 (Obata and Hirata 1978; `exhaust_stand.rs`), without it 8-10 under.
+const PERFORATED: f64 = 0.055;
 
 /// Wall loss re Kirchhoff's for a smooth pipe.  Measured on steel tubes it is
 /// 1.00-1.10 (Peters et al. 1993, Allam and Abom 2006): the sound's own wall
@@ -109,6 +115,9 @@ struct Builder<'x> {
     /// a chamber whose way out has not been built yet: shape, way in (hole,
     /// loss, narrow end), its first line
     open: Option<(Shape, Hole, (usize, usize), usize)>,
+    /// loss coefficient of a perforated tube that has just ended: its noise joins
+    /// that of the next joint
+    grit: f64,
 }
 
 impl Builder<'_> {
@@ -158,7 +167,7 @@ impl Builder<'_> {
         // filters (15 Hz, 700 K): it is what lets a long pipe stop breathing
         // once the flow has stopped.
         let alpha = (PI * 15.0 * 6e-5f64).sqrt() / ((area / PI).sqrt() * 530.0);
-        let mut n = Loss::new(b(prev), a(l), 2.0 * alpha * length * 530.0 / area * T_REF / 700.0, k, k, small).noisy(seed, Builder::shedding(length, small), self.sr);
+        let mut n = Loss::new(b(prev), a(l), 2.0 * alpha * length * 530.0 / area * T_REF / 700.0, k, k, small).noisy(seed, Builder::shedding(length, small) + std::mem::take(&mut self.grit), self.sr);
         n.ks = ks;
         if area > small {
             n.meets = 0.5 * (small + area) / area;
@@ -219,6 +228,7 @@ impl Builder<'_> {
         for i in 1..=n {
             let next = self.line(seg * part(i), area, Feed::Lines(vec![l]), rated);
             let j = self.net.junction(vec![b(l), a(next)], 0.0, l);
+            self.net.junctions[j].ends[0].ks = PERFORATED * length / (2.0 * r * n as f64);
             let wall = 2.0 * PI * r * length / n as f64;
             // isothermal inside the wool: gamma times the compliance
             let v = volume / n as f64 * 0.95 * 1.33;
@@ -228,6 +238,7 @@ impl Builder<'_> {
             self.net.branch(j, br, v, l);
             l = next;
         }
+        self.grit = PERFORATED * length / (2.0 * r);
         l
     }
     /// Two chambers with a connecting tube, and the cfg's Helmholtz chamber
@@ -329,6 +340,7 @@ impl Exhaust {
             crest: 5e4,
             s,
             open: None,
+            grit: 0.0,
         };
         let per_port = s.rated / rig.ports as f64;
         let rated_c = s.rated / n_col as f64;
@@ -571,7 +583,8 @@ impl Exhaust {
             let tail_len = (share[3] * pipe * uneven).max(0.10);
             let split = if n_tips > 1 {
                 let l2 = bld.line(0.05, s.main_area, Feed::Lines(vec![l]), flow);
-                bld.net.losses.push(Loss::new(b(l), a(l2), 0.0, 0.1, 0.1, s.main_area));
+                let (seed, grit) = (bld.seed(), std::mem::take(&mut bld.grit));
+                bld.net.losses.push(Loss::new(b(l), a(l2), 0.0, 0.1, 0.1, s.main_area).noisy(seed, grit, sr));
                 bld.way_out(l2, shell::OUTLET);
                 // one flap shuts one of the tails behind this fork; for both of
                 // them together that is what it is for a single pipe below
@@ -810,6 +823,11 @@ impl Exhaust {
             *s = 0.0;
         }
         out.ac_silencer = (p - *s) as f32;
+    }
+
+    /// Radius of each tail pipe's mouth (m).
+    pub fn mouths(&self) -> Vec<f64> {
+        self.tips.iter().map(|t| self.net.mouths[*t].radius).collect()
     }
 
     /// Gas leaving all tail pipes now (kg/s).

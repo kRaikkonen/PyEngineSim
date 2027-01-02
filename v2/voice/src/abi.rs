@@ -18,7 +18,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
 use v2_base::{Cfg, Drive};
 
 /// Bump when a signature or `V2Status` changes.
-pub const ABI: c_int = 4;
+pub const ABI: c_int = 5;
 
 pub struct V2Voice {
     voice: UnsafeCell<Voice>,
@@ -136,34 +136,31 @@ pub unsafe extern "C" fn v2_create(json: *const c_char, sample_rate: c_float) ->
     unsafe { create(json, sample_rate, None) }
 }
 
-/// As `v2_create`, but with the 76 numbers an earlier silent run gave (probe
+/// As `v2_create`, but with the 52 numbers an earlier silent run gave (probe
 /// --calibration, `v2_calibrate`): ready at once, and without threads.
 ///
 /// # Safety
-/// `json` must be a valid, NUL-terminated string, `row` 76 doubles.
+/// `json` must be a valid, NUL-terminated string, `row` 52 doubles.
 #[no_mangle]
 pub unsafe extern "C" fn v2_create_calibrated(json: *const c_char, sample_rate: c_float, row: *const f64) -> *mut V2Voice {
     let cal = (!row.is_null()).then(|| unsafe { std::slice::from_raw_parts(row, ROW) }).and_then(Calibration::from_row);
     if cal.is_none() {
-        complain("calibration: 76 numbers wanted");
+        complain("calibration: 52 numbers wanted");
         return std::ptr::null_mut();
     }
     unsafe { create(json, sample_rate, cal) }
 }
 
-/// Runs a car silently and writes the 76 numbers of its loudness and balance.
-/// `like`: null, or the row of the car as it was built, for one that was worked on:
-/// then it is measured as it will be played, with that one's balance.  Takes one to
+/// Runs a car silently and writes the 52 numbers of its loudness.  Takes one to
 /// three seconds of work.  0, or -1 on failure.
 ///
 /// # Safety
-/// `json` must be a valid, NUL-terminated string, `row` hold 76 doubles, `like` be
-/// null or 76 doubles.
+/// `json` must be a valid, NUL-terminated string, `row` hold 52 doubles.
 #[no_mangle]
-pub unsafe extern "C" fn v2_calibrate(json: *const c_char, sample_rate: c_float, like: *const f64, row: *mut f64) -> c_int {
+pub unsafe extern "C" fn v2_calibrate(json: *const c_char, sample_rate: c_float, row: *mut f64) -> c_int {
     guard(-1, || {
         if json.is_null() || row.is_null() || !(20_000.0..=100_000.0).contains(&sample_rate) {
-            complain("calibrate: a cfg, a rate and room for 76 numbers wanted");
+            complain("calibrate: a cfg, a rate and room for 52 numbers wanted");
             return -1;
         }
         let cfg = match unsafe { CStr::from_ptr(json) }.to_str().map_err(|e| e.to_string()).and_then(Cfg::parse) {
@@ -173,8 +170,7 @@ pub unsafe extern "C" fn v2_calibrate(json: *const c_char, sample_rate: c_float,
                 return -1;
             }
         };
-        let like = (!like.is_null()).then(|| unsafe { std::slice::from_raw_parts(like, ROW) }).and_then(Calibration::from_row);
-        let r = Calibration::run(&cfg, &v2_base::Rig::new(&cfg), sample_rate as f64, like.as_ref().map(|c| &c.own)).row();
+        let r = Calibration::run(&cfg, &v2_base::Rig::new(&cfg), sample_rate as f64).row();
         unsafe { std::ptr::copy_nonoverlapping(r.as_ptr(), row, ROW) };
         0
     })
@@ -186,7 +182,7 @@ pub unsafe extern "C" fn v2_calibrate(json: *const c_char, sample_rate: c_float,
 /// it on the thread that renders, between two blocks.
 ///
 /// # Safety
-/// `v` must be a live voice, `row` 76 doubles.
+/// `v` must be a live voice, `row` 52 doubles.
 #[no_mangle]
 pub unsafe extern "C" fn v2_compare(v: *mut V2Voice, row: *const f64) -> c_float {
     let (Some(h), false) = (unsafe { v.as_ref() }, row.is_null()) else { return 0.0 };
@@ -327,8 +323,9 @@ pub unsafe extern "C" fn v2_set_layer_gain(v: *mut V2Voice, layer: c_int, db: c_
     }
 }
 
-/// How much the sound is balanced like a record: 0 (a new voice) the pressure at
-/// the ear as it is, 1 the older voice's balance.  Any time; glides.
+/// How much of what a quiet room takes from the sound is given back: 0 (a new
+/// voice) the pressure at the ear as it is, 1 as loud in every octave as it was out
+/// there (ISO 226, see tone.rs).  The same curve for every car.  Any time; glides.
 ///
 /// # Safety
 /// `v` must be a live voice.

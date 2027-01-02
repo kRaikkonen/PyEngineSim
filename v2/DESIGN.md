@@ -108,6 +108,11 @@ the listener (chase / cabin / engine bay), the loudness of playback, the C ABI,
 the Python door, the offline renderer, the measuring tools.
 In the cabin, structure-borne sound (mount / strut / hanger force → body panels
 → air) and airborne sound (through firewall, floor, glass) are separate paths.
+Outside one stands 3 m from the middle of the tail, 45 degrees to the side of it, never
+straight behind it: that is the quiet cone of the pipes' hot jet.  Playback makes up for
+listening quieter than life by one curve out of a standard (`voice/src/tone.rs`).  Both
+are the same for every car, and nothing behind the engine knows which car it is: what a
+car lacks is put right in the car (`REFERENCE.md`, 4e).
 The engine bay of a road car is a space (`voice/src/bay.rs`): block, header and
 manifold walls sound into a box with modes, absorption and six openings, and are
 heard through those; the cabin's bulkhead stands in the same field.

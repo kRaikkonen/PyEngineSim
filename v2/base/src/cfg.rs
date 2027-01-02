@@ -12,7 +12,7 @@
 //! (and sometimes wrong ones); sources stand beside the numbers in
 //! engine_sim/presets.py, `_VALVE_GEAR` and `_HEADERS`.  Not given = a rule.
 //! So do `silencer_layout`, `bank_joint`, `header_spread_mm`, `bank_offset_m`,
-//! `manifold_offset_m`, `gearbox_place`, `whine_lines`, `heard_like` and `real_*` (`_SILENCERS`,
+//! `manifold_offset_m`, `gearbox_place`, `whine_lines` and `real_*` (`_SILENCERS`,
 //! `_AS_BUILT`).  A `real_*` figure takes the place of the field
 //! of that name that the classic keeps reading: see `Cfg::as_built`.
 
@@ -128,7 +128,7 @@ cfg! {
         real_no_cat = false, real_plenum = false,
     }
     text {
-        gearbox_type = "dct", muffler_type = "reflective", silencer_layout = "", bank_joint = "", gearbox_place = "", heard_like = "", whine_lines = "", wastegate = "internal",
+        gearbox_type = "dct", muffler_type = "reflective", silencer_layout = "", bank_joint = "", gearbox_place = "", whine_lines = "", wastegate = "internal",
         induction = "na", induction_subtype = "", turbo_layout = "", bov = "",
         intake_filter = "airbox", exhaust_grouping = "bank", engine_layout = "front",
         header_type = "auto", header_layout = "", cam_switch = "", valvetrain = "dohc", variable_valve = "", injection = "port",

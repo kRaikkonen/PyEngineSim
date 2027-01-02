@@ -7,7 +7,7 @@
 //!       on the body (N), and the flow and pressures along the exhaust.  --before: the pedal while settling (1, then --pedal 0
 //!       = a lift out of full load)
 //!   probe <car> --calibration
-//!       the 76 numbers of the silent run, for v2_create_calibrated
+//!       the 52 numbers of the silent run, for v2_create_calibrated
 //!   probe <car> --pipes
 //!       what its exhaust is made of, for the web page to draw and to rebuild:
 //!       bore (mm) of one pipe for all the gas and of each of two, the boxes'
@@ -17,9 +17,8 @@
 
 use std::io::Write;
 use v2_base::{Bus, Cfg, Drive, Json, Rig};
-use v2_voice::listener::Listener;
 use v2_voice::master::{Calibration, Master};
-use v2_voice::{Core, NoDenormals, VIEWS};
+use v2_voice::{NoDenormals, VIEWS};
 
 const SOURCES: [(&str, fn(&Bus) -> f32); 21] = [
     ("tips", |b| b.gas.tip.iter().sum()),
@@ -60,7 +59,7 @@ fn run() -> Result<(), String> {
 
     if a.iter().any(|x| x == "--calibration") {
         // for the web page, which has no threads to do it with
-        let r: Vec<String> = Calibration::run(&c, &rig, sr, None).row().iter().map(|x| format!("{x:.4}")).collect();
+        let r: Vec<String> = Calibration::run(&c, &rig, sr).row().iter().map(|x| format!("{x:.4}")).collect();
         writeln!(out, "[{}]", r.join(",")).map_err(|e| e.to_string())?;
         return Ok(());
     }
@@ -72,7 +71,7 @@ fn run() -> Result<(), String> {
     }
     if let Some(list) = text("--gains") {
         let t = std::time::Instant::now();
-        let cal = Calibration::run(&c, &rig, sr, None);
+        let cal = Calibration::run(&c, &rig, sr);
         let took = t.elapsed().as_secs_f64();
         let rows: Vec<String> = list
             .split(',')
@@ -113,8 +112,7 @@ fn run() -> Result<(), String> {
         (0..f.len()).any(|i| ((f[(i + 1) % f.len()] - f[i]).rem_euclid(720.0) - gap).abs() > 0.15 * gap && f.len() > 1)
     });
 
-    let mut core = Core::new(&c, &rig, sr);
-    let mut ear = Listener::new(&c, &rig, sr);
+    let (mut core, mut ear) = v2_voice::together(&c, &rig, sr);
     let settle = num("--settle", if c.is_turbo() { 2.2 } else { 1.0 });
     let (s, n) = ((settle * sr) as usize, (num("--secs", 2.0) * sr) as usize);
     let t = std::time::Instant::now();

@@ -220,7 +220,7 @@ impl Cabin {
                         // the mouths point away from the car
                         let t = &rig.tips[k];
                         let to: P3 = std::array::from_fn(|i| (d[i] - s[i]) / dist(s, d).max(0.01));
-                        g *= crate::scene::mouth(f, t.radius, to[0] * t.dir[0] + to[1] * t.dir[1] + to[2] * t.dir[2]);
+                        g *= crate::scene::tail_pipe(f, t.radius, to[0] * t.dir[0] + to[1] * t.dir[1] + to[2] * t.dir[2]);
                     }
                     g
                 };

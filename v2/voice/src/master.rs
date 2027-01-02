@@ -32,8 +32,8 @@
 //! therefore louder than the silencer it replaced at every speed, idle included.
 
 use crate::scene::{Ears, LAYERS};
-use crate::tone::{balance, Balance, Desk, Shares, Tone, BANDS};
-use crate::{Core, View};
+use crate::tone::Tone;
+use crate::View;
 use v2_base::dsp::Biquad;
 use v2_base::{Cfg, Drive, Rig};
 
@@ -65,8 +65,8 @@ const HOLD_AT: f32 = 0.92;
 const AHEAD: f64 = 0.003;
 const LET_GO: f64 = 0.08;
 const POINTS: usize = 64;
-/// numbers in a calibration row: 4 speeds, [tone][point][view] x 2, [view][octave]
-pub const ROW: usize = 52 + 3 * BANDS;
+/// numbers in a calibration row: 4 speeds, [tone][point][view] x 2
+pub const ROW: usize = 52;
 
 /// Loudness at one operating point and place: K-weighted level of its loudest
 /// tenth of a second (dB re 1 Pa) and the unweighted peak (Pa).
@@ -76,13 +76,12 @@ pub struct Loud {
     pub peak: f64,
 }
 
-/// The silent run's result: [as it is, with the desk's tone][idle, 35 %, 65 %,
-/// 88 %][view], and the car's own balance on that desk.
+/// The silent run's result: [as it is, with all of the `tone`][idle, 35 %, 65 %,
+/// 88 %][view].
 #[derive(Clone, Debug)]
 pub struct Calibration {
     pub rpm: [f64; 4],
     pub loud: [[[Loud; 3]; 4]; 2],
-    pub own: Balance,
 }
 
 /// BS.1770's weighting, for one channel: its two filters, from the analogue
@@ -114,14 +113,12 @@ pub struct Take {
     /// samples before the part that counts
     lead: usize,
     sr: f64,
-    desk: Desk,
 }
 
 /// One operating point, while the speed glides from `rpm.0` to `rpm.1`.
 pub fn listen(cfg: &Cfg, rig: &Rig, sr: f64, rpm: (f64, f64), pedal: f64, settle: f64, listen: f64) -> Take {
     let _quiet = crate::NoDenormals::new();
-    let mut core = Core::new(cfg, rig, sr);
-    let mut ear = crate::listener::Listener::new(cfg, rig, sr);
+    let (mut core, mut ear) = crate::together(cfg, rig, sr);
     let gear = if pedal > 0.0 { cfg.gear_ratios.len().min(3) } else { 0 };
     let speed = if gear > 0 {
         rpm.0 * std::f64::consts::PI / 30.0 / (cfg.gear_ratios[gear - 1] * cfg.final_drive) * cfg.wheel_radius
@@ -141,16 +138,16 @@ pub fn listen(cfg: &Cfg, rig: &Rig, sr: f64, rpm: (f64, f64), pedal: f64, settle
             x.push(ear.everywhere(&core.bus).map(|o| std::array::from_fn(|e| o.iter().map(|l| l[e]).sum())));
         }
     }
-    Take { x, lead: warm, sr, desk: Desk::new(cfg, rig) }
+    Take { x, lead: warm, sr }
 }
 
 impl Take {
-    /// As it is, and through a desk with the car's balance `own`.
-    pub fn loud(&self, own: &Balance) -> [[Loud; 3]; 2] {
+    /// As it is, and with all of the tone.
+    pub fn loud(&self) -> [[Loud; 3]; 2] {
         let moment = (0.1 * self.sr) as usize;
-        let one = |v: usize, desk: bool| {
-            let mut tone = Tone::<2>::new(&self.desk, *own, self.sr);
-            tone.aim(if desk { 1.0 } else { 0.0 }, crate::VIEWS[v]);
+        let one = |v: usize, amount: f64| {
+            let mut tone = Tone::<2>::new(self.sr);
+            tone.aim(amount);
             let mut k: [KWeight; 2] = std::array::from_fn(|_| KWeight::new(self.sr));
             let (mut sum, mut most, mut peak) = (0.0f64, 0.0f64, 0.0f64);
             for (n, x) in self.x.iter().enumerate() {
@@ -169,17 +166,7 @@ impl Take {
             }
             Loud { db: 10.0 * (most / moment as f64).max(1e-30).log10(), peak }
         };
-        std::array::from_fn(|t| std::array::from_fn(|v| one(v, t == 1)))
-    }
-    /// Share of each octave on a desk that knows nothing of the car.
-    pub fn shares(&self, v: usize) -> [f64; BANDS] {
-        let mut tone = Tone::<2>::new(&self.desk, Balance::default(), self.sr);
-        tone.aim(1.0, crate::VIEWS[v]);
-        let mut s = Shares::new(self.sr);
-        for (n, x) in self.x.iter().enumerate() {
-            s.run(tone.run(x[v]), n >= self.lead);
-        }
-        s.read()
+        [0.0, 1.0].map(|t| std::array::from_fn(|v| one(v, t)))
     }
 }
 
@@ -197,38 +184,28 @@ fn abreast<T: Send, const N: usize>(job: impl Fn(usize) -> T + Sync) -> [T; N] {
 }
 
 impl Calibration {
-    /// `like`: the balance to play it with (the car as it was built), or its own.
-    pub fn run(cfg: &Cfg, rig: &Rig, sr: f64, like: Option<&Balance>) -> Calibration {
+    pub fn run(cfg: &Cfg, rig: &Rig, sr: f64) -> Calibration {
         let top = cfg.redline_rpm;
         let rpm = [cfg.idle_rpm, LISTEN[0] * top, LISTEN[1] * top, LISTEN[2] * top];
         // a turbo needs its time to come up
         let settle = if cfg.is_turbo() { 2.2 } else { 0.7 };
-        let takes: [Take; 4] = abreast(|i| {
+        let got: [[[Loud; 3]; 2]; 4] = abreast(|i| {
             if i == 0 {
-                return listen(cfg, rig, sr, (rpm[0], rpm[0]), 0.0, 0.7, 0.6);
+                return listen(cfg, rig, sr, (rpm[0], rpm[0]), 0.0, 0.7, 0.6).loud();
             }
             let glide = (rpm[i] - GLIDE * top, rpm[i] + GLIDE * top);
-            listen(cfg, rig, sr, glide, 1.0, settle, 0.5)
+            listen(cfg, rig, sr, glide, 1.0, settle, 0.5).loud()
         });
-        let own = like.copied().unwrap_or_else(|| {
-            // full load only; each third of the range counts alike
-            let s: [[[f64; BANDS]; 3]; 3] = abreast(|i| std::array::from_fn(|v| takes[i + 1].shares(v)));
-            let desk = Desk::new(cfg, rig);
-            std::array::from_fn(|v| balance(&desk, std::array::from_fn(|b| s.iter().map(|s| s[v][b]).sum::<f64>() / 3.0), crate::VIEWS[v]))
-        });
-        let got: [[[Loud; 3]; 2]; 4] = abreast(|i| takes[i].loud(&own));
-        let loud = std::array::from_fn(|t| std::array::from_fn(|i| got[i][t]));
-        Calibration { rpm, loud, own }
+        Calibration { rpm, loud: std::array::from_fn(|t| got.map(|g| g[t])) }
     }
 
     /// As one row of `ROW` numbers, to be kept beside the cfg: the speeds;
-    /// loudness and peak, point by point, view by view, without and with the tone;
-    /// the balance, view by view.
+    /// loudness and peak, point by point, view by view, without and with the tone.
     pub fn row(&self) -> Vec<f64> {
-        self.rpm.iter().copied().chain(self.loud.iter().flatten().flatten().flat_map(|l| [l.db, l.peak])).chain(self.own.iter().flatten().copied()).collect()
+        self.rpm.iter().copied().chain(self.loud.iter().flatten().flatten().flat_map(|l| [l.db, l.peak])).collect()
     }
     pub fn from_row(r: &[f64]) -> Option<Calibration> {
-        if r.len() != ROW || r.iter().any(|x| !x.is_finite()) || r[52..].iter().any(|g| g.abs() > 30.0) {
+        if r.len() != ROW || r.iter().any(|x| !x.is_finite()) {
             return None;
         }
         Some(Calibration {
@@ -241,7 +218,6 @@ impl Calibration {
                     })
                 })
             }),
-            own: std::array::from_fn(|v| std::array::from_fn(|b| r[52 + BANDS * v + b])),
         })
     }
 
@@ -349,7 +325,7 @@ pub struct Master {
     /// dB against rpm, without and with the tone, per view; index = rpm / step
     curve: [[[f32; POINTS]; 3]; 2],
     tone: Tone<{ 2 * LAYERS }>,
-    /// 0 as physics has it .. 1 the desk's tone
+    /// 0 as physics has it .. 1 all of the tone
     pub amount: f32,
     step: f64,
     gain_db: [f32; 3],
@@ -384,11 +360,10 @@ impl Master {
         // under the hearing range there is only cone travel: the lowest half
         // order that matters (a V8 idling at 700) is kept
         let hp = Biquad::highpass(18.0, std::f64::consts::FRAC_1_SQRT_2, sr);
-        let desk = Desk::new(cfg, &Rig::new(cfg));
         let tau = |t: f64| (1.0 - (-1.0 / (t * sr)).exp()) as f32;
         Master {
             curve,
-            tone: Tone::new(&desk, cal.map(|c| c.own).unwrap_or_default(), sr),
+            tone: Tone::new(sr),
             amount: 0.0,
             step,
             gain_db: [-26.0; 3],
@@ -436,7 +411,7 @@ impl Master {
     /// Playback gains for a view and for the one being left, this sample.
     #[inline]
     pub fn gains(&mut self, rpm: f64, view: View, from: View) -> (f32, f32) {
-        self.tone.aim(if self.flat { 0.0 } else { self.amount as f64 }, view);
+        self.tone.aim(if self.flat { 0.0 } else { self.amount as f64 });
         let x = (rpm / self.step).clamp(0.0, (POINTS - 1) as f64 - 1e-6);
         let i = x as usize;
         let u = (x - i as f64) as f32;
@@ -518,7 +493,7 @@ mod tests {
 
     fn cal(idle: f64, a: f64, b: f64, c: f64) -> Calibration {
         let l = |db: f64| [Loud { db: db - 94.0, peak: 10f64.powf((db - 94.0 + 12.0) / 20.0) }; 3];
-        Calibration { rpm: [900.0, 3000.0, 5500.0, 8200.0], loud: [[l(idle), l(a), l(b), l(c)]; 2], own: Balance::default() }
+        Calibration { rpm: [900.0, 3000.0, 5500.0, 8200.0], loud: [[l(idle), l(a), l(b), l(c)]; 2] }
     }
 
     #[test]

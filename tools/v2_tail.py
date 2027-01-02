@@ -2,7 +2,7 @@
 the wave equation in three dimensions, in time, round a car made of boxes.
 Independent of the V2 code; v2/voice/src/tail.rs is held against it.
 
-    python tools/v2_tail.py [--dx 0.02] [--out field.npz]
+    python tools/v2_tail.py [--dx 0.02] [--az 45] [--out field.npz]
 
 By reciprocity: the source stands at the EAR, and the pressure is recorded at every
 place on the car a sound could start from.  Ear and place change parts without
@@ -22,7 +22,7 @@ from numba import njit, prange, set_num_threads
 
 C, RHO = 343.0, 1.2
 # x right, y forward, z up, as the V2 layout has it (metres)
-X0, X1, Y0, Y1, Z1 = -2.4, 2.4, -6.1, 3.1, 2.5
+X0, X1, Y0, Y1, Z1 = -2.0, 3.5, -5.6, 3.1, 2.5
 SPONGE = 0.65
 
 
@@ -127,6 +127,7 @@ def main():
     a.add_argument("--threads", type=int, default=7)
     a.add_argument("--without", default="", help="leave out: wheels, axles (a list); saloon: a low wide mid-engined car instead; hatch: a tall short one instead")
     a.add_argument("--one", action="store_true", help="right ear only")
+    a.add_argument("--az", type=float, default=45.0, help="where the listener stands: degrees to the right of straight behind, 3 m from the tail's middle, 1.5 m up")
     o = a.parse_args()
     set_num_threads(o.threads)
     dx = o.dx
@@ -150,7 +151,9 @@ def main():
               "box rear": (0.2, -2.08, 0.28), "box below": (0.2, -1.92, 0.19), "pipe rear": (0.0, -0.9, 0.15),
               "pipe mid": (0.0, 0.0, 0.15), "pipe front": (0.0, 0.9, 0.15)}
     probes = np.array([cell(q) for q in places.values()])
-    ears = {"l": (0.3125, -5.25, 1.5), "r": (0.4875, -5.25, 1.5)}
+    s, c = np.sin(np.radians(o.az)), np.cos(np.radians(o.az))
+    mid, side = np.array([3.0 * s, -2.25 - 3.0 * c, 1.5]), np.array([c, s, 0.0])   # facing the tail
+    ears = {"l": tuple(mid - 0.0875 * side), "r": tuple(mid + 0.0875 * side)}
     res = dict(dt=dt, fc=fc, pulse=pulse, names=list(places), places=np.array(list(places.values())), ears=np.array(list(ears.values())))
     none = np.zeros(shape, bool)
     for e, q in ears.items():

@@ -77,7 +77,7 @@ function measure(car) {
   return new Promise((done) => {
     try {
       side ??= Object.assign(new Worker('measure-worker.js'), { onmessage: ({ data }) => { if (data.again) side.fed = false; waits.get(data.id)?.(data.row); waits.delete(data.id); }, onerror: () => { for (const f of waits.values()) f(null); waits.clear(); } });
-      const id = ++asks; waits.set(id, done); side.postMessage({ wasm: side.fed ? null : bytes, id, cfg: car.cfg, like: car.cal }); side.fed = true;
+      const id = ++asks; waits.set(id, done); side.postMessage({ wasm: side.fed ? null : bytes, id, cfg: car.cfg, n: car.cal.length }); side.fed = true;
     } catch { done(null); } // (no workers inside workers: the limiter has to do)
   });
 }

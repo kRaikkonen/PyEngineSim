@@ -12,17 +12,16 @@
 //! Where the numbers come from: the wave equation solved in three dimensions
 //! round a saloon made of boxes (tools/v2_tail.py); what is left after straight
 //! way and mirror, written as returns (tools/v2_tail_fit.py).  Third octaves 80
-//! Hz-1.6 kHz are 1.4-1.9 dB rms off the solution; before, with one guessed image
-//! under the bumper, 5.3-6.0, and at 500 Hz 14-17 dB too low.  No cfg says what a
-//! car's tail looks like, so every road car gets this one.  Held against two
-//! solved cars it was not made from, a low wide one and a tall short one, it is
-//! 3.1-4.1 off (before: 4.2-7.5), while those cars themselves are 2.4-2.6 from
-//! the mean of the three.  A recorded Supra agrees: its order 6 stays within 2-6
-//! dB from 400 to 640 Hz, where there used to be a hole of 25.
-//! Some returns can be named: 0.26-0.4 m floor and road once more; 0.65 m the
-//! near open side of the slit (turned over, as at any open end); 1.3-1.4 m the
-//! far edge of the bumper's face (turned over).  Axle and wheels (solved with and
-//! without them) come in from 1.2 m on, most of it at 1.8-2.4 m, never over 0.2.
+//! Hz-1.6 kHz are 2.0-2.2 dB rms off the solution, without them 4.5-6.1.  No cfg
+//! says what a car's tail looks like, so every road car gets this one.  Held
+//! against two solved cars it was not made from, a low wide one and a tall short
+//! one, it is 2.6-5.7 off (without: 3.1-8.0), while those cars themselves are
+//! 1.7-3.1 from the mean of the three.  A recorded Supra agrees that there is no
+//! deep hole: its order 6 stays within 2-6 dB from 400 to 640 Hz.
+//! Some returns can be named: 0.3-0.5 m floor and road once more; 0.6 m the near
+//! open side of the slit (turned over, as at any open end); 1.2-1.6 m the far
+//! edge of the bumper's face (turned over).  Axle and wheels come in from there
+//! on (solved with and without them, from straight behind).
 //!
 //! No energy is made: a source of given flow beside hard faces works against
 //! more pressure below some 150 Hz (the +3 dB of any loudspeaker in a front
@@ -30,7 +29,7 @@
 //!
 //! Nothing for single-seaters, trucks with stacks or aircraft: no bumper there.
 
-use crate::scene::{mouth, one_pole, C_AIR};
+use crate::scene::{one_pole, tail_pipe_about, C_AIR};
 use crate::shape::Shape;
 use v2_base::rig::P3;
 use v2_base::{Body, Rig};
@@ -45,22 +44,22 @@ type Row = [(f32, f32); N];
 static RETURNS: [[Row; 2]; 2] = [
     [
         [
-            (0.03, 0.181), (0.26, 0.159), (0.40, 0.343), (0.65, -0.357), (1.03, 0.315), (1.38, -0.425), (1.50, 0.182),
-            (2.02, -0.167), (2.55, -0.206), (2.85, -0.247), (2.96, 0.112), (3.23, 0.108), (3.51, -0.131), (3.73, 0.129),
+            (0.04, 0.133), (0.38, 0.406), (0.50, 0.189), (0.64, -0.270), (1.02, 0.281), (1.25, -0.135), (1.46, -0.204),
+            (1.66, -0.168), (1.92, 0.176), (2.12, -0.190), (2.33, 0.134), (3.24, -0.153), (3.40, -0.151), (4.19, 0.105),
         ],
         [
-            (0.03, 0.191), (0.26, 0.156), (0.40, 0.357), (0.65, -0.331), (1.02, 0.278), (1.37, -0.452), (1.49, 0.207),
-            (1.77, 0.154), (2.06, -0.141), (2.58, -0.143), (2.86, -0.260), (3.30, 0.113), (3.53, -0.103), (3.80, 0.174),
+            (0.04, 0.168), (0.36, 0.226), (0.44, 0.226), (0.63, -0.256), (0.89, -0.164), (0.99, 0.400), (1.23, -0.119),
+            (1.46, -0.261), (1.95, 0.158), (2.08, -0.152), (3.21, -0.166), (3.37, -0.132), (3.78, 0.145), (4.19, 0.112),
         ],
     ],
     [
         [
-            (0.03, 0.183), (0.42, 0.318), (0.60, -0.407), (0.77, 0.266), (0.97, 0.257), (1.11, 0.277), (1.28, -0.505),
-            (1.52, 0.315), (1.76, -0.198), (1.96, -0.237), (2.21, -0.289), (3.00, 0.192), (3.34, -0.091), (3.56, 0.100),
+            (0.07, 0.253), (0.32, 0.221), (0.43, 0.292), (0.57, -0.586), (0.72, 0.414), (0.85, 0.321), (1.08, -0.373),
+            (1.21, 0.182), (1.59, -0.361), (1.74, -0.297), (2.16, -0.345), (2.42, 0.347), (3.03, 0.095), (4.19, 0.114),
         ],
         [
-            (0.04, 0.204), (0.42, 0.321), (0.60, -0.410), (0.77, 0.282), (0.97, 0.267), (1.10, 0.232), (1.28, -0.506),
-            (1.50, 0.385), (1.77, -0.189), (1.95, -0.309), (2.18, -0.202), (2.72, 0.129), (2.96, 0.181), (3.71, -0.098),
+            (0.06, 0.333), (0.30, 0.129), (0.44, 0.204), (0.57, -0.594), (0.71, 0.554), (0.86, 0.253), (1.03, -0.286),
+            (1.20, 0.182), (1.54, -0.390), (1.70, -0.177), (2.13, -0.124), (2.37, 0.286), (2.56, 0.095), (4.19, 0.102),
         ],
     ],
 ];
@@ -76,13 +75,16 @@ const HARD_HZ: f64 = 1500.0;
 
 /// What a real tail gives back of what the hard, smooth, square boxes do: bumper
 /// skins are curved plastic, the floor is lined with felt and full of steps.
-/// Estimate, 0.4-0.8, and in there the recordings chose: with all of it a recorded
-/// Aventador is 3-8 dB brighter above 1 kHz than ours, with half 0-4 (rms over six
-/// octaves 4.5 -> 3.0 dB; without a tail 4.9).
+/// Estimate, 0.4-0.8.  The recordings hardly mind: eleven cars, from the firing note
+/// to four octaves above it, are 2.9 dB rms off with none of it, 2.85 with half
+/// and 3.0 with all.
 const KEEPS: f64 = 0.5;
 
+/// off the pipe's axis
+const SIDEWAYS_DEG: f64 = 80.0;
+
 pub struct Tail {
-    /// the mouth to the side: less of a beam's top than straight behind it
+    /// what goes along the bumper and under the car leaves the mouth sideways
     shape: Shape,
     lp: f32,
     a: f32,
@@ -105,7 +107,7 @@ impl Tail {
                 ((straight[e].0 + way as f64 / C_AIR * sr).round() as u32, (straight[e].1 * g as f64 * KEEPS) as f32)
             })
         });
-        Some(Tail { shape: Shape::fit(|f| mouth(f, radius, 0.0), sr), lp: 0.0, a: one_pole(ROUGH_HZ, sr), back })
+        Some(Tail { shape: Shape::fit(|f| tail_pipe_about(f, radius, SIDEWAYS_DEG.to_radians().cos()), sr), lp: 0.0, a: one_pole(ROUGH_HZ, sr), back })
     }
     pub fn reach(&self) -> usize {
         self.back.iter().flatten().map(|b| b.0 as usize).max().unwrap_or(0)
@@ -136,7 +138,7 @@ impl Tail {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::scene::{Scene, EXHAUST};
+    use crate::scene::{dist, place, Scene, EXHAUST};
     use crate::View;
     use v2_base::{testkit, Bus, Cfg};
 
@@ -169,9 +171,9 @@ mod tests {
     /// Third octaves of the numerical solution itself (dB re 1 Pa at the ear
     /// for 1 Pa at 1 m; printed by tools/v2_tail_fit.py), right ear.
     const SOLUTION: [(&str, usize, [f64; 11]); 3] = [
-        ("a3", 0, [-1.1, -3.3, -2.5, -2.5, -5.3, -5.8, -5.8, -6.6, -9.2, -6.9, -6.2]),
-        ("audiv8", 0, [-1.2, -1.3, -5.6, -7.4, -4.4, -7.8, -6.1, -5.8, -7.9, -5.6, -7.3]),
-        ("audiv8", 1, [-1.1, -3.3, -2.5, -2.5, -5.3, -5.8, -5.8, -6.6, -9.2, -6.9, -6.2]),
+        ("a3", 0, [-1.5, -2.6, 0.4, -3.7, -6.1, -6.6, -5.5, -8.8, -8.2, -5.0, -3.8]),
+        ("audiv8", 0, [-1.8, -0.9, -1.4, -8.8, -8.1, -5.3, -7.8, -9.1, -5.9, -6.4, -10.5]),
+        ("audiv8", 1, [-1.5, -2.6, 0.4, -3.7, -6.1, -6.6, -5.5, -8.8, -8.2, -5.0, -3.8]),
     ];
 
     #[test]
@@ -180,10 +182,12 @@ mod tests {
         for (car, tip, want) in SOLUTION {
             for sr in [24_000.0, 48_000.0, 96_000.0] {
                 let y = click(car, tip, sr);
-                // the ear favours its own side (scene.rs, width 0.45), which
-                // the solution's bare point does not: -1.1 dB for the far mouth
-                let x = if tip == 0 && car == "audiv8" { -0.9 } else { 0.1 };
-                let own = 20.0 * (1.0 + 0.45 * x / (3.05f64.powi(2) + 1.17f64.powi(2) + x * x).sqrt()).log10();
+                // the ear favours its own side (scene.rs), which the solution's
+                // bare point does not
+                let rig = Rig::new(&Cfg::from_fleet(&testkit::fleet(), car).unwrap());
+                let (p, s) = (place(View::Chase, &rig), rig.tips[tip].pos);
+                let side = ((s[0] - p.ear[0]) * p.look[1] - (s[1] - p.ear[1]) * p.look[0]) / dist(s, p.ear);
+                let own = 20.0 * (1.0 + p.width * side).log10();
                 let err: Vec<f64> = at.iter().zip(want).map(|(q, w)| third(&y, *q, sr) - own - w).collect();
                 let rms = (err.iter().map(|e| e * e).sum::<f64>() / err.len() as f64).sqrt();
                 println!("{car} {tip} {sr}: rms {rms:.1} dB {:?}", err.iter().map(|e| (e * 10.0).round() / 10.0).collect::<Vec<_>>());
@@ -195,16 +199,21 @@ mod tests {
 
     #[test]
     fn it_is_a_tail_and_not_a_room() {
+        // What comes 5-11 ms after the first sound, below 1 kHz and with everything
+        // hard: three solved cars have it 9.2-13.0 dB under the first 5 ms.
         let sr = 48_000.0;
-        for car in ["a3", "aven"] {
-            let y = click(car, 0, sr);
-            let e: Vec<f64> = y.iter().map(|v| v[0] * v[0] + v[1] * v[1]).collect();
-            let from = e.iter().position(|v| *v > 1e-3 * e.iter().cloned().fold(0.0, f64::max)).unwrap();
-            let part = |a: f64, b: f64| -> f64 { e[from + (a * 1e-3 * sr) as usize..(from + (b * 1e-3 * sr) as usize).min(e.len())].iter().sum() };
+        for (car, tip) in [("a3", 0), ("audiv8", 0), ("audiv8", 1), ("aven", 0)] {
+            let y = click(car, tip, sr);
+            let e = |v: &[f64; 2]| v[0] * v[0] + v[1] * v[1];
+            let most = y.iter().map(e).fold(0.0, f64::max);
+            let from = y.iter().position(|v| e(v) > 1e-3 * most).unwrap();
+            // (Butterworth, fourth order)
+            let mut low = [0.5412, 1.3066].map(|q| [v2_base::dsp::Biquad::lowpass(1000.0, q, sr); 2]);
+            let y: Vec<[f64; 2]> = y.iter().map(|v| std::array::from_fn(|k| low.iter_mut().fold(v[k] as f32, |x, f| f[k].run(x)) as f64)).collect();
+            let part = |a: f64, b: f64| -> f64 { y[from + (a * 1e-3 * sr) as usize..(from + (b * 1e-3 * sr) as usize).min(y.len())].iter().map(e).sum() };
             let late = 10.0 * (part(5.0, 11.0) / part(0.0, 5.0)).log10();
-            println!("{car}: 5-11 ms {late:.1} dB re the first 5");
-            // the solution: -7 to -10 with everything hard
-            assert!((-20.0..-7.0).contains(&late), "{late}");
+            println!("{car} mouth {tip}: 5-11 ms {late:.1} dB re the first 5");
+            assert!((-16.0..-6.5).contains(&late), "{car} mouth {tip}: {late}");
         }
     }
 

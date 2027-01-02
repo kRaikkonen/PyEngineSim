@@ -80,7 +80,7 @@ fn bad_calls_are_answered_not_obeyed() {
 fn a_kept_calibration_gives_the_same_voice() {
     use v2_voice::master::Calibration;
     let c = v2_base::Cfg::from_fleet(&testkit::fleet(), "ek9").unwrap();
-    let row = Calibration::run(&c, &v2_base::Rig::new(&c), 48_000.0, None).row();
+    let row = Calibration::run(&c, &v2_base::Rig::new(&c), 48_000.0).row();
     unsafe {
         let play = |v: *mut V2Voice| {
             assert!(!v.is_null(), "{:?}", CStr::from_ptr(v2_last_error()));

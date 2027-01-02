@@ -14,8 +14,8 @@ use v2_base::dsp::Rng;
 /// W of sound at the open inlet per kW of shaft power at 300 m/s
 const W_INLET: f64 = 1.0e-4;
 /// ... and through the casing.  B&H: 0.8e-4 for bare industrial casings and
-/// their pipework; a car's housing is a thick, small casting (1e-5..8e-5).
-const W_CASING: f64 = 2.0e-5;
+/// their pipework; a car's housing is a thick, small casting (1e-5..8e-5: the middle).
+const W_CASING: f64 = 3.0e-5;
 /// Share of the inlet's power in the blade tones (0.2-0.5 below sonic tips)
 const TONE_SHARE: f64 = 0.30;
 /// The blade tones of a car's wheel over those of B&H's industrial machine
@@ -26,8 +26,9 @@ const TONE_SHARE: f64 = 0.30;
 /// the recording does not have so loud, stays as it was.
 const WHISTLE: f64 = 25.0;
 /// ... through housing, charge pipes and hoses, of which B&H's 0.8e-4 has the
-/// pipework and `W_CASING` has not (range 1-16)
-const WHISTLE_CASE: f64 = 5.0;
+/// pipework and `W_CASING` has not (range 1-16).  The upper end, for every car alike: a
+/// turbo is there to be heard, and from behind a road car it hardly is.
+const WHISTLE_CASE: f64 = 16.0;
 /// Residual imbalance of a 50 mm rotor, kg m (0.05-0.5 g mm): the first-order
 /// whine of a road turbo, 1-3 kHz.  The upper half, so that it can be heard.
 const IMBALANCE: f64 = 4.0e-7;

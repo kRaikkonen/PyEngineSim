@@ -546,11 +546,11 @@ impl TurboSet {
         match self.blow_off {
             // back in the inlet pipe half of it runs on towards the wheel
             // ... and some gets out through the valve's plastic body and the
-            // rubber hoses, right into the engine bay (-22 dB, estimate 15-30)
+            // rubber hoses, right into the engine bay (-15 dB, estimate 15-30)
             BlowOff::Recirculating => {
                 let jet = self.vent_jet.run(noise[2]);
                 out.wheel += std::f32::consts::FRAC_1_SQRT_2 * jet;
-                out.casing += 0.08 * jet;
+                out.casing += 0.178 * jet;
             }
             // the valve's body and trumpet hide a third of the jet
             BlowOff::Atmospheric => out.vent = 0.7 * self.vent_jet.run(noise[2]),

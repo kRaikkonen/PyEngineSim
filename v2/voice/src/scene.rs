@@ -10,8 +10,9 @@
 //!     but no longer in step: the way passes through the car's wake, the
 //!     mouth and the bumper have a size, the texture scatters.  The part that
 //!     still interferes is taken to fall from 0.9 kHz (estimate, 0.8-5 kHz);
-//!   * the mouth's directivity: a pipe beams once its circumference exceeds a
-//!     wavelength (piston in a pipe, -3 dB where k a sin(theta) = 1.62);
+//!     What no longer interferes is not gone: it arrives as energy (`road_rest`);
+//!   * the mouth's directivity: an open pipe's (`mouth`), a tail pipe's with its
+//!     own hot jet in the way (`tail_pipe`);
 //!   * the body in the way: diffraction over its edge (Maekawa / Kurze-
 //!     Anderson, IL = 10 lg(3 + 20 N)) plus what comes out underneath;
 //!   * the engine bay's lid and lining;
@@ -138,33 +139,90 @@ pub fn air_db(f: f64) -> f64 {
     0.0035 + 1.5e-9 * f * f
 }
 
-/// Amplitude a mouth of radius `a` keeps at the angle `cos` off its axis,
-/// re on axis.
+/// Amplitude at the angle `cos` off the axis of an open pipe's end of radius
+/// `a`, re the mean over all directions -- which is what the gas side gives.
+/// A pipe beams: what it does not send to the sides goes along its axis
+/// (+6.5 dB there at k a = 2, 20 lg k a from 3 on).  Fitted to the exact solution
+/// (Levine and Schwinger 1948) for k a 0.25-3.5: 0.5 dB off at most up to 60 degrees,
+/// 2 dB to the sides; beyond, the lobe of a piston.
 pub fn mouth(f: f64, a: f64, cos: f64) -> f64 {
-    let sin = (1.0 - cos * cos).max(0.0).sqrt();
-    // past 90 degrees the sound has to bend round the lip as well
-    let bend = if cos >= 0.0 { sin } else { 1.0 + 0.8 * -cos };
-    let x = 2.0 * std::f64::consts::PI * f / C_AIR * a * bend / 1.62;
-    1.0 / (1.0 + x * x).sqrt()
+    let ka = 2.0 * std::f64::consts::PI * f / C_AIR * a;
+    let lobe = |cos: f64| {
+        let sin = (1.0 - cos * cos).max(0.0).sqrt();
+        let b = if cos >= 0.0 { sin + 0.645 * (1.0 - cos).powi(2) } else { 1.645 - 0.116 * (1.0 - sin) };
+        (1.0 + (ka * b / 3.365).powi(2)).powf(-3.943)
+    };
+    // over the sphere, steps close where the lobe is
+    const N: usize = 48;
+    let mean: f64 = (0..N).map(|i| (i as f64 + 0.5) / N as f64).map(|u| 2.0 * u * lobe(1.0 - 2.0 * u * u)).sum::<f64>() / N as f64;
+    (lobe(cos) / mean).sqrt()
 }
 
-/// Amplitude a tail pipe keeps after its sound has crossed its own jet.  The gas
-/// there is hot (and moving), sound runs faster in it, and what set out along the
-/// axis is bent away from it: the quiet cone behind every jet.  Fitted to a
-/// numerical solution of the wave equation in a spreading jet, tools/v2_jet.py:
-/// at 22 degrees and k a = 1 / 1.5 / 2 / 3 it is 1.7 / 2.5 / 4.7 / 7.8 dB behind a
-/// jet of 950 K and 130 m/s, 1.5 / 2.0 / 4.1 / 7.4 at 830 K and 45 m/s and still
-/// 0.9 / 2.0 / 3.6 / 7.0 at 550 K and 6 m/s -- so one curve does for every load.  To the
-/// side of it, past 60 degrees, nothing is taken away (what the jet adds there,
-/// some dB above k a = 2, is left out: nobody listens there).
-pub fn jet_shade(f: f64, a: f64, cos: f64) -> f64 {
-    let deg = cos.clamp(-1.0, 1.0).acos().to_degrees();
+/// What a tail pipe sends where, dB re the mean over all directions, with its own
+/// hot jet in the way: by k a (rows) and the angle from its axis (columns).
+/// The gas there is hot and moving, sound runs faster in it, and what set out along
+/// the axis is bent off it: from k a = 3 on the loudest place is not behind the pipe
+/// but 50-70 degrees to the side of it, as with every jet engine.
+/// A numerical solution of the wave equation (tools/v2_jet.py --table): the mean
+/// energy of a mild, a middling and a hard-driven jet (600 K / 40 m/s, 850 / 110,
+/// 1000 / 190).  Up to k a = 4 (4.4 kHz at a 50 mm radius) they lie 1 dB apart, so one
+/// table does for every load.  Above that the harder jets leave up to 12 dB less inside
+/// 50 degrees; there the table stands between them, 4 dB under the mild one.
+const JET_KA: [f64; 10] = [0.5, 0.71, 1.0, 1.41, 2.0, 2.83, 4.0, 5.66, 8.0, 11.3];
+const JET_DEG: [f64; 15] = [0.0, 10.0, 15.0, 20.0, 25.0, 30.0, 40.0, 50.0, 60.0, 70.0, 80.0, 90.0, 110.0, 135.0, 180.0];
+// @jet
+static JET: [[f32; 15]; 10] = [
+    [0.1, 0.1, 0.1, 0.1, 0.1, 0.1, 0.1, 0.1, 0.1, 0.1, 0.1, 0.1, -0.2, -0.2, -0.1],
+    [-0.4, -0.2, 0.1, 0.3, 0.5, 0.5, 0.3, -0.3, -0.5, 0.3, 0.8, 0.6, -0.5, -0.4, -0.2],
+    [-2.7, -1.7, -0.6, 0.2, 0.6, 0.7, 0.7, 0.7, 0.1, -0.8, 1.2, 1.9, -1.3, -1.2, -0.8],
+    [-4.9, -3.1, -1.0, 0.4, 1.2, 1.4, 1.2, 0.8, 0.9, 0.9, 0.6, 2.8, -2.7, -2.5, -2.0],
+    [-5.7, -3.4, -1.0, 0.7, 1.6, 1.8, 1.6, 1.7, 1.8, 1.9, 1.7, 2.7, -5.0, -4.7, -3.9],
+    [-7.3, -4.6, -1.8, -0.1, 0.9, 1.1, 1.4, 1.9, 2.5, 3.0, 3.2, 3.1, -8.9, -8.6, -7.4],
+    [-10.3, -7.3, -4.3, -2.6, -1.7, -1.4, -0.7, 1.0, 3.3, 4.3, 4.5, 3.6, -14.6, -14.1, -12.7],
+    [-11.8, -10.4, -7.4, -5.7, -4.7, -4.2, -1.8, 3.4, 5.1, 5.9, 3.5, -1.1, -21.5, -21.0, -19.4],
+    [-11.4, -10.7, -7.5, -5.8, -4.8, -4.1, 0.5, 5.6, 7.1, 5.4, -2.5, -6.9, -28.9, -28.4, -26.7],
+    [-11.1, -11.1, -9.2, -7.4, -6.2, -5.1, 2.5, 6.2, 7.5, 2.7, -1.4, -3.7, -36.9, -36.3, -34.6],
+];
+// @end
+
+/// Amplitude at the angle `cos` off a tail pipe's axis, re the mean over all
+/// directions: see `JET`.
+pub fn tail_pipe(f: f64, a: f64, cos: f64) -> f64 {
     let ka = 2.0 * std::f64::consts::PI * f / C_AIR * a;
-    let db = (39.0 / deg.max(10.0) - 0.63).max(0.0) * ka.powf(1.75);
-    // the jet's turbulence scatters some back into the cone, which the
-    // solution leaves out: 0.5-1 of its decibels, and an end to it
-    10f64.powf(-(0.8 * db).min(12.0) / 20.0)
+    let deg = cos.clamp(-1.0, 1.0).acos().to_degrees();
+    let at = |list: &[f64], x: f64| {
+        let i = list.partition_point(|v| *v <= x).clamp(1, list.len() - 1);
+        (i - 1, ((x - list[i - 1]) / (list[i] - list[i - 1])).clamp(0.0, 1.0))
+    };
+    let (j, v) = at(&JET_DEG, deg);
+    let (i, u) = at(&JET_KA.map(f64::log2), ka.max(1e-6).log2());
+    let row = |i: usize| JET[i][j] as f64 * (1.0 - v) + JET[i][j + 1] as f64 * v;
+    // (below the table there is no pattern left)
+    let fade = (ka / JET_KA[0]).min(1.0).powi(2);
+    10f64.powf(fade * (row(i) * (1.0 - u) + row(i + 1) * u) / 20.0)
 }
+
+/// The same over 30 degrees round that angle: what several ways at once, off a
+/// bumper or a row of houses, are fed with.
+pub fn tail_pipe_about(f: f64, a: f64, cos: f64) -> f64 {
+    let mid = cos.clamp(-1.0, 1.0).acos().to_degrees();
+    let e: f64 = [-15.0, -7.5, 0.0, 7.5, 15.0].iter().map(|d| tail_pipe(f, a, (mid + d).to_radians().cos()).powi(2)).sum();
+    (e / 5.0).sqrt()
+}
+
+/// What the road adds where its mirror has come apart.  The part of the
+/// reflection that no longer interferes (see the top) is not gone: asphalt swallows
+/// some 5-10 % of it, the rest arrives from a patch of road instead of a point.  Added
+/// as energy, on top of the straight way with what is left of the mirror.
+pub fn road_rest(f: f64) -> f64 {
+    let still = 1.0 / (1.0 + (f / ROAD_HZ).powi(2));
+    let back = ROAD_KEEPS * ROAD_KEEPS;
+    ((1.0 + back) / (1.0 + back * still)).sqrt()
+}
+/// pressure an asphalt road gives back
+const ROAD_KEEPS: f64 = 0.95;
+/// where its mirror comes apart
+const ROAD_HZ: f64 = 900.0;
 
 /// Amplitude past an edge that makes the way longer by `detour` metres.
 pub fn screen(f: f64, detour: f64) -> f64 {
@@ -299,11 +357,13 @@ impl Along {
     /// Every return as (way in m, how far to the right it comes from -1..1,
     /// amplitude re the source's pressure at 1 m): hedge, then houses.
     /// `back`: how far the ear is behind the source.
-    pub fn returns(&self, back: f64) -> (Vec<[f64; 3]>, Vec<[f64; 3]>) {
+    /// `right`: and how far to the right of it.
+    pub fn returns(&self, back: f64, right: f64) -> (Vec<[f64; 3]>, Vec<[f64; 3]>) {
         let far = |across: f64| (across * across + back * back).sqrt();
         let hedge = [1.0, -1.0].iter().zip(self.verge).map(|(s, d)| {
-            let r = far(2.0 * d);
-            [r, s * 2.0 * d / r, self.verge_back / r]
+            let across = 2.0 * d - s * right;
+            let r = far(across);
+            [r, s * across / r, self.verge_back / r]
         });
         let mut house = Vec::new();
         if self.built > 0.0 {
@@ -313,6 +373,7 @@ impl Along {
             let width = self.front[0] + self.front[1];
             for (i, s) in [(0, 1.0), (1, -1.0)] {
                 for (n, across) in [(1, 2.0 * self.front[i]), (2, 2.0 * width), (3, 2.0 * (width + self.front[i])), (4, 4.0 * width)] {
+                    let across = across - s * right;
                     let r = far(across);
                     house.push([r, s * across / r, once.powi(n) / r]);
                 }
@@ -326,10 +387,11 @@ impl Along {
                     let y = ((k / 2) as f64 - 0.5 * PIECES as f64 + 0.5 + 0.8 * off) * dy;
                     let z = ((k % 2) as f64 + 0.5) * dz;
                     let r1 = (d * d + (y - 0.5 * back).powi(2) + z * z).sqrt();
-                    let r2 = (d * d + (y + 0.5 * back).powi(2) + z * z).sqrt();
-                    let e = FRONT_KEEPS * FRONT_SCATTERS * self.built * dy * dz * d * d
+                    let d2 = d - s * right;
+                    let r2 = (d2 * d2 + (y + 0.5 * back).powi(2) + z * z).sqrt();
+                    let e = FRONT_KEEPS * FRONT_SCATTERS * self.built * dy * dz * d * d2
                         / (std::f64::consts::PI * (r1 * r2).powi(3));
-                    house.push([r1 + r2, s * d / r2, e.sqrt()]);
+                    house.push([r1 + r2, s * d2 / r2, e.sqrt()]);
                 }
             }
         }
@@ -341,8 +403,8 @@ const PIECES: usize = 22;
 
 impl Street {
     /// `first`: the way (m) whose arrival is time zero.
-    fn new(w: &Along, back: f64, first: f64, width: f64, sr: f64) -> Street {
-        let (hedge, house) = w.returns(back);
+    fn new(w: &Along, back: f64, right: f64, first: f64, width: f64, sr: f64) -> Street {
+        let (hedge, house) = w.returns(back, right);
         let all: f64 = hedge.iter().chain(&house).map(|v| v[2] * v[2]).sum();
         let echoes = |v: Vec<[f64; 3]>| -> Vec<Echo> {
             let mut o: Vec<Echo> = v
@@ -413,6 +475,11 @@ pub fn aside_of<'a>(feed: Feed, cfg: &'a Cfg, rig: &'a Rig, open: bool) -> impl 
     move |f: f64| {
         if let Some((a, dir)) = mouth_of {
             let n = if matches!(feed, Feed::Tip(_)) { 1.0 } else { nose(f, cfg, rig) };
+            if matches!(feed, Feed::Tip(_)) {
+                // (the way back to the ear is 10 degrees short of square to the road)
+                let off = dir[0].abs().acos();
+                return tail_pipe_about(f, a, (off - 0.17 * off.sin()).cos());
+            }
             return n * mouth(f, a, dir[0].abs());
         }
         match feed {
@@ -448,19 +515,32 @@ fn body_edge(rig: &Rig, cfg: &Cfg) -> P3 {
     }
 }
 
+/// Where one stands to hear a car from outside, off straight behind it.  Not behind
+/// it: there, within some 30 degrees of the pipes, is the quiet cone of their hot
+/// jets (`JET`), 5-10 dB down from 2 kHz on, and the one place where a car's
+/// exhaust has no top.  At the corner, where anybody stands who films a car, and
+/// where the exhaust is measured (ISO 5130: 45 +- 10 degrees).  The same for every
+/// car.
+const CORNER_DEG: f64 = 45.0;
+
 pub fn place(view: View, rig: &Rig) -> Place {
     let e = rig.engine_pos;
     match (view, rig.body) {
         (View::Chase, b) => {
-            // 3 m behind the tail
+            // 3 m from the middle of the tail
             let tail = match b {
                 Body::Car => -2.25,
                 Body::Formula => -2.4,
                 Body::Truck => -2.6,
                 Body::Aircraft => -3.0,
             };
-            let x = if b == Body::Aircraft { 1.6 } else { 0.4 };
-            Place { ear: [x, tail - 3.0, 1.5], look: [0.0, 1.0, 0.0], width: 0.45, near: 0.3, street: true }
+            let (ear, look) = if b == Body::Aircraft {
+                ([1.6, tail - 3.0, 1.5], [0.0, 1.0, 0.0])
+            } else {
+                let (s, c) = CORNER_DEG.to_radians().sin_cos();
+                ([3.0 * s, tail - 3.0 * c, 1.5], [-s, c, 0.0])
+            };
+            Place { ear, look, width: 0.45, near: 0.3, street: true }
         }
         // the camera pod on top of the roll hoop, just behind the airbox's lip
         (View::Cabin, _) => Place { ear: [0.0, -0.12, 1.28], look: [0.0, 1.0, 0.0], width: 0.30, near: 0.3, street: false },
@@ -484,7 +564,13 @@ impl Scene {
         let p = place(view, rig);
         let right: P3 = [p.look[1], -p.look[0], 0.0];
         let ears: [P3; 2] = [-0.0875, 0.0875].map(|h| [p.ear[0] + right[0] * h, p.ear[1] + right[1] * h, p.ear[2]]);
-        let edge = body_edge(rig, cfg);
+        let over = body_edge(rig, cfg);
+        // where the way from a source crosses it
+        let crossing = |s: P3| {
+            let u = ((over[1] - s[1]) / (p.ear[1] - s[1])).clamp(0.0, 1.0);
+            [(s[0] + u * (p.ear[0] - s[0])).clamp(-0.8, 0.8), over[1], over[2]]
+        };
+        let edge = if view == View::Chase { crossing(rig.engine_pos) } else { over };
         let whole = sources(cfg, rig);
         let src = crate::faces::spread(whole.clone(), cfg, rig);
         // the nearest arrival defines time zero: the flight everything shares
@@ -516,18 +602,19 @@ impl Scene {
                     Feed::Intake | Feed::AtIntake => Some((intake_radius(cfg, rig), intake_dir(rig, cfg))),
                     _ => None,
                 };
+                let edge = if view == View::Chase { crossing(s) } else { edge };
                 let around = |edge: P3| (dist(s, edge) + dist(edge, p.ear) - r).max(0.0);
                 let mag = |f: f64| {
                     let mut g = 10f64.powf(-air_db(f) * r / 20.0);
+                    if view != View::Cabin {
+                        g *= road_rest(f);
+                    }
                     if matches!(feed, Feed::Intake | Feed::AtIntake) {
                         g *= nose(f, cfg, rig);
                     }
                     if let Some((a, dir)) = mouth_of {
                         let cos = to[0] * dir[0] + to[1] * dir[1] + to[2] * dir[2];
-                        g *= mouth(f, a, cos);
-                        if matches!(feed, Feed::Tip(_)) {
-                            g *= jet_shade(f, a, cos);
-                        }
+                        g *= if matches!(feed, Feed::Tip(_)) { tail_pipe(f, a, cos) } else { mouth(f, a, cos) };
                     }
                     match (view, rig.body) {
                         // exposed: nothing between a stack and the ear
@@ -594,7 +681,7 @@ impl Scene {
                 };
                 let image = [s[0], s[1], -s[2]];
                 let direct = [tap(s, 0, 1.0), tap(s, 1, 1.0)];
-                let road = [tap(image, 0, 0.95), tap(image, 1, 0.95)];
+                let road = [tap(image, 0, ROAD_KEEPS), tap(image, 1, ROAD_KEEPS)];
                 // the car's own tail round the mouth
                 let tail = match feed {
                     Feed::Tip(k) if view == View::Chase => {
@@ -614,7 +701,7 @@ impl Scene {
                     layer: feed.layer(),
                     shape,
                     dull: 0.0,
-                    dull_a: one_pole(900.0, sr),
+                    dull_a: one_pole(ROAD_HZ, sr),
                     ring: vec![[0.0; 4]; n.next_power_of_two()],
                     direct,
                     road,
@@ -632,7 +719,8 @@ impl Scene {
             };
             // everything is taken to leave from the tail: the engine's own
             // sound is up to 4 m further on, a few ms in returns of 40 and more
-            Street::new(w, 3.0, first, p.width, sr)
+            let tail = rig.tips.iter().map(|t| t.pos[1]).sum::<f64>() / rig.tips.len().max(1) as f64;
+            Street::new(w, tail - p.ear[1], p.ear[0], first, p.width, sr)
         });
         Scene { paths, at: 0, bay, street, road: 1.0 }
     }
@@ -792,31 +880,48 @@ mod tests {
     #[test]
     fn a_tail_pipe_arrives_as_geometry_says() {
         let sr = 48_000.0;
-        let (c, r) = car("a3");
-        let mut s = Scene::new(&c, &r, View::Chase, sr);
-        s.street = None;
-        // the straight way and the mirror; the rest is tested in tail.rs
-        s.paths.iter_mut().for_each(|p| p.tail = None);
-        let p = place(View::Chase, &r);
-        let t = r.tips[0].pos;
-        let (d, g) = (dist(t, p.ear), dist([t[0], t[1], -t[2]], p.ear));
-        // low: both paths in phase; at the first notch they fight
-        let got = gain(&mut s, 60.0, sr, |b, x| b.gas.tip[0] = x);
-        let k = 2.0 * std::f64::consts::PI * 60.0 / C_AIR;
-        let want = ((1.0 / d).powi(2) + (0.95 / g).powi(2) + 2.0 * 0.95 / (d * g) * (k * (g - d)).cos()).sqrt();
-        let mean = 0.5 * (got[0] + got[1]);
-        assert!((20.0 * (mean / want).log10()).abs() < 0.7, "{mean} vs {want}");
-        let notch = C_AIR / (2.0 * (g - d));
-        let dip = gain(&mut s, notch, sr, |b, x| b.gas.tip[0] = x);
-        assert!(dip[0] < 0.5 * mean, "no road reflection at {notch:.0} Hz: {dip:?}");
-        // the pipe is on the right, and the image is restrained
-        let tilt = 20.0 * (got[1] / got[0]).log10();
-        assert!((0.0..3.0).contains(&tilt), "{tilt} dB");
+        for k in ["a3", "6", "gt3"] {
+            let (c, r) = car(k);
+            let mut s = Scene::new(&c, &r, View::Chase, sr);
+            s.street = None;
+            // the straight way and the mirror; the rest is tested in tail.rs
+            s.paths.iter_mut().for_each(|p| p.tail = None);
+            let p = place(View::Chase, &r);
+            let t = r.tips[0].pos;
+            // what two points, the pipe and its image in the road, send to an ear
+            // `h` metres to the right of the head's middle, which hears its own side
+            // better
+            let w = [p.look[1], -p.look[0]];
+            let (to, mid) = (sub(t, p.ear), dist(t, p.ear));
+            let side = (to[0] * w[0] + to[1] * w[1]) / mid;
+            let want = |h: f64, f: f64| {
+                let ear = [p.ear[0] + w[0] * h, p.ear[1] + w[1] * h, p.ear[2]];
+                let (d, g) = (dist(t, ear), dist([t[0], t[1], -t[2]], ear));
+                let turn = 2.0 * std::f64::consts::PI * f / C_AIR * (g - d);
+                let both = ((1.0 / d).powi(2) + (0.95 / g).powi(2) + 2.0 * 0.95 / (d * g) * turn.cos()).sqrt();
+                (both * (1.0 + p.width * side * h.signum()), g - d)
+            };
+            // low: both paths nearly in phase; at the first notch they fight
+            let got = gain(&mut s, 60.0, sr, |b, x| b.gas.tip[0] = x);
+            for (e, h) in [-0.0875, 0.0875].into_iter().enumerate() {
+                let (want, _) = want(h, 60.0);
+                assert!((20.0 * (got[e] / want).log10()).abs() < 0.4, "{k}, ear {e}: {} vs {want}", got[e]);
+            }
+            let notch = C_AIR / (2.0 * want(0.0875, 60.0).1);
+            let dip = gain(&mut s, notch, sr, |b, x| b.gas.tip[0] = x);
+            assert!(dip[1] < 0.5 * got[1], "{k}: no road reflection at {notch:.0} Hz: {dip:?}");
+            // the image is there and restrained
+            let tilt = 20.0 * (got[1] / got[0]).log10();
+            assert!(tilt * side >= 0.0 && tilt.abs() < 3.0, "{k}: {tilt} dB with the pipe at {side}");
+        }
     }
 
     #[test]
     fn a_hot_jet_bends_the_sound_away() {
-        // tools/v2_jet.py, 830 K, 45 m/s, 40 mm; dB at 14, 22, 30, 38, 58 degrees
+        // Another solution than those the table is made of (tools/v2_jet.py, 830 K,
+        // 45 m/s, 40 mm): the jet re none, dB at 14, 22, 30, 38, 58 degrees, on top of
+        // the pipe without one: `mouth`.  What is then missing is taken at 0.8, as in
+        // the table: turbulence, which the solution has not, scatters some back.
         let table = [
             (707.0, [-1.2, -0.3, -0.2, -0.4, 0.0]),
             (1414.0, [-3.9, -1.5, -0.8, -0.5, -0.1]),
@@ -824,20 +929,46 @@ mod tests {
             (4000.0, [-12.5, -7.4, -5.4, -4.1, 2.7]),
         ];
         for (f, row) in table {
-            for (deg, want) in [14.0f64, 22.0, 30.0, 38.0, 58.0].into_iter().zip(row) {
-                let got = 20.0 * jet_shade(f, 0.04, deg.to_radians().cos()).log10();
-                assert!((got - 0.8 * f64::min(want, 0.0)).abs() < 1.7, "{f} Hz, {deg}: {got} for {want}");
+            for (deg, jet) in [14.0f64, 22.0, 30.0, 38.0, 58.0].into_iter().zip(row) {
+                let cos = deg.to_radians().cos();
+                let (got, cold) = (20.0 * tail_pipe(f, 0.04, cos).log10(), 20.0 * mouth(f, 0.04, cos).log10());
+                let want = (cold + jet) * if cold + jet < 0.0 { 0.8 } else { 1.0 };
+                assert!((got - want).abs() < 1.2, "{f} Hz, {deg}: {got:.1} for {want:.1}");
             }
         }
+        // nothing is made or lost: over the sphere it is the sound that was put in
+        for a in [0.025, 0.05] {
+            for f in [125.0, 1000.0, 3000.0, 6000.0, 11_000.0] {
+                let n = 720;
+                let (mut e, mut all) = (0.0, 0.0);
+                for i in 0..n {
+                    let t = (i as f64 + 0.5) / n as f64 * std::f64::consts::PI;
+                    e += tail_pipe(f, a, t.cos()).powi(2) * t.sin();
+                    all += t.sin();
+                }
+                let db = 10.0 * (e / all).log10();
+                assert!(db.abs() < 0.5, "{f} Hz, radius {a}: {db:.2} dB over the sphere");
+            }
+        }
+        // the ear stands beside the quiet cone, for every car: nowhere is the top as
+        // weak as 15 degrees behind the pipe
         for k in v2_base::testkit::CHECK {
-            let (_, r) = car(k);
-            let p = place(View::Chase, &r);
-            let t = &r.tips[0];
-            let d = dist(t.pos, p.ear);
-            let cos: f64 = (0..3).map(|i| (p.ear[i] - t.pos[i]) / d * t.dir[i]).sum();
-            let g = [1000.0, 2000.0, 4000.0].map(|f| 20.0 * jet_shade(f, t.radius, cos).log10());
-            println!("{k:7} {:3.0} deg off the axis, radius {:2.0} mm: {:+.1} {:+.1} {:+.1} dB at 1, 2, 4 kHz", cos.acos().to_degrees(), 1e3 * t.radius, g[0], g[1], g[2]);
-            assert!(g[0] <= 0.0 && g[2] >= -12.1);
+            let (c, r) = car(k);
+            if r.body == Body::Aircraft {
+                continue;
+            }
+            let mut wide = r.clone();
+            wide.tips.iter_mut().zip(v2_gas::Gas::new(&c, &r, 48_000.0).mouths()).for_each(|(t, a)| t.radius = a);
+            let p = place(View::Chase, &wide);
+            let angle = |t: &v2_base::Tip| {
+                let d = dist(t.pos, p.ear);
+                (0..3).map(|i| (p.ear[i] - t.pos[i]) / d * t.dir[i]).sum::<f64>()
+            };
+            let t = &wide.tips[0];
+            let g = [1000.0, 2000.0, 4000.0].map(|f| 20.0 * tail_pipe(f, t.radius, angle(t)).log10());
+            let cone = 20.0 * tail_pipe(4000.0, t.radius, 15f64.to_radians().cos()).log10();
+            println!("{k:7} {:3.0} deg off the axis, radius {:2.0} mm: {:+.1} {:+.1} {:+.1} dB at 1, 2, 4 kHz ({cone:+.1} in the cone)", angle(t).acos().to_degrees(), 1e3 * t.radius, g[0], g[1], g[2]);
+            assert!(g[0] > -1.5 && g[2] > cone, "{k}");
         }
     }
 
@@ -891,11 +1022,13 @@ mod tests {
 
     #[test]
     fn a_street_answers_from_where_the_houses_are() {
-        // houses 9 and 12.5 m off: nothing of theirs before 2 x 9 m of way ...
-        let quiet = street_db("aven", 38.0, 43.0);
+        // The ear stands 2.1 m to the right.  The hedge there, 4 m off, answers 9 ms
+        // after the pipe; the house behind it, 9 m off, not before 2 x 9 - 2.1 m of
+        // way: 37 ms.  In between there is nothing ...
+        let quiet = street_db("aven", 13.0, 36.0);
         assert!(quiet < -60.0, "{quiet:.1} dB before the first front");
-        // ... the hedges alone as before, the houses some 17 dB under
-        let (hedge, house) = (street_db("aven", 10.0, 36.0), street_db("aven", 42.0, 250.0));
+        // ... then the houses, and with the first the hedge across the road
+        let (hedge, house) = (street_db("aven", 7.0, 13.0), street_db("aven", 36.0, 250.0));
         println!("hedge {hedge:.1}, houses {house:.1}, 50-100 ms {:.1}, 100-200 ms {:.1}", street_db("aven", 50.0, 100.0), street_db("aven", 100.0, 200.0));
         assert!((-24.0..-15.0).contains(&hedge), "{hedge:.1}");
         assert!((-20.0..-12.0).contains(&house), "{house:.1}");
@@ -908,7 +1041,7 @@ mod tests {
         // the pieces add up to the integral over an endless strip: for source
         // and ear in the same place at distance d, 3 h / (8 d^3) while h << d
         let w = Along { height: 1.0, built: 1.0, front: [9.0, 12.5], ..STREET };
-        let (_, house) = w.returns(0.0);
+        let (_, house) = w.returns(0.0, 0.0);
         let got: f64 = house[4..4 + 2 * PIECES].iter().map(|v| v[2] * v[2]).sum();
         let want = FRONT_KEEPS * FRONT_SCATTERS * 3.0 / (8.0 * 9f64.powi(3));
         assert!((got / want - 1.0).abs() < 0.06, "{got:e} vs {want:e}");
@@ -934,12 +1067,26 @@ mod tests {
     }
 
     #[test]
-    fn a_mouth_beams_like_a_piston() {
-        // half power where k a sin(theta) = 1.62; on axis untouched
+    fn a_cold_mouth_beams_as_levine_and_schwinger_found() {
+        // their exact solution, dB re the mean over all directions
+        let deg = [2.0f64, 30.0, 45.0, 60.0, 90.0, 135.0];
+        let table = [
+            (0.5, [1.0, 0.8, 0.6, 0.3, -0.2, -0.5]),
+            (1.0, [2.9, 2.3, 1.6, 0.8, -0.8, -1.7]),
+            (2.0, [6.6, 5.0, 3.2, 1.1, -3.1, -5.6]),
+            (3.0, [9.6, 6.8, 3.4, -0.7, -8.4, -11.4]),
+        ];
         let a = 0.05;
-        let f = 1.62 * C_AIR / (2.0 * std::f64::consts::PI * a);
-        assert!((20.0 * mouth(f, a, 0.0).log10() + 3.0).abs() < 0.1);
-        assert!((mouth(12_000.0, a, 1.0) - 1.0).abs() < 1e-9);
-        assert!(mouth(f, a, -1.0) < mouth(f, a, 0.0));
+        for (ka, row) in table {
+            let f = ka * C_AIR / (2.0 * std::f64::consts::PI * a);
+            for (d, want) in deg.into_iter().zip(row) {
+                let got = 20.0 * mouth(f, a, d.to_radians().cos()).log10();
+                let within = if d <= 60.0 { 0.55 } else { 2.2 };
+                assert!((got - want).abs() < within, "k a {ka}, {d} degrees: {got:.1} for {want}");
+            }
+        }
+        // beyond k a 3 all of it goes forward: twice the frequency, 6 dB more there
+        let up = 20.0 * (mouth(12_000.0, a, 1.0) / mouth(6000.0, a, 1.0)).log10();
+        assert!((up - 6.0).abs() < 0.5, "{up}");
     }
 }

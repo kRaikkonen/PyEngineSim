@@ -30,13 +30,14 @@ impl InletPath {
         let snorkel = 3.8e-3 * (litres / 2.0).powf(0.8);
         let f0 = C0 / (2.0 * std::f64::consts::PI) * (snorkel / (vol * 0.45)).sqrt();
         // insertion loss of box + duct above its resonance: 18-25 dB on a road
-        // car, ~12 dB for a race airbox (a duct with a filter in it)
+        // car (18: see `rotor_voice::W_CASING`), ~12 dB for a race airbox (a duct
+        // with a filter in it)
         let leak = if pod {
             0.55
         } else if race {
             0.25
         } else {
-            0.09
+            0.126
         };
         let pipe = if c.pod_pipe_m > 0.0 { c.pod_pipe_m } else { 0.25 };
         InletPath {

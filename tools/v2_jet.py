@@ -4,6 +4,7 @@ grid (second order in space, Runge-Kutta 4).  Independent of the V2 code; the je
 factor in v2/voice/src/scene.rs is held against it.
 
     python tools/v2_jet.py [T_jet U_jet radius ...]
+    python tools/v2_jet.py --table [--keep DIR]     the table `JET` in scene.rs, 10 min
 
 Prints, by angle from the pipe's axis, what the jet changes in the directivity
 (level re the mean over all directions, with jet less without).  Needs numpy, numba.
@@ -12,7 +13,15 @@ The jet: a core as long as 4 (rho_jet / rho_air)^0.28 diameters, a shear layer t
 opens by 0.17 x (its full width), behind the core speed and warmth fall as 1/x.
 Turbulence is left out: it scatters some of the sound back into the quiet cone, so
 these numbers are the upper end of what a real jet does.
+
+The table: three jets of a pipe of 50 mm radius on a grid of 2 mm, a mild, a middling
+and a hard-driven one; their mean energy, because heat and speed swing with every
+pulse.  Smoothed over angle (5 degrees wide) and a third of an octave.  In the quiet
+cone 0.8 of the depth and no more than 12 dB of it, for the scattering left out.  The
+solver loses a wave that runs back along the pipe, so beyond 90 degrees the cold pipe's
+pattern stands (Levine and Schwinger's, as fitted in `mouth`, scene.rs).
 """
+import os
 import sys
 
 import numpy as np
@@ -126,7 +135,81 @@ def run(tj, uj, a, jet, dx=0.004, reach=2.6):
     return ang, np.fft.rfftfreq(N, dt), np.abs(np.fft.rfft(out * np.r_[np.ones(steps - 200), np.linspace(1, 0, 200)][:, None], N, axis=0))
 
 
+JETS = ((600, 40), (850, 110), (1000, 190))     # K, m/s
+KA = (0.5, 0.71, 1.0, 1.41, 2.0, 2.83, 4.0, 5.66, 8.0, 11.3)
+DEG = (0, 10, 15, 20, 25, 30, 40, 50, 60, 70, 80, 90, 110, 135, 180)
+
+
+def mouth(ka, t):
+    """Power at the angle t from a cold pipe's end, not scaled: `mouth` in scene.rs."""
+    c, s = np.cos(t), np.sin(t)
+    b = np.where(c >= 0, s + 0.645 * (1 - c) ** 2, 1.645 - 0.116 * (1 - s))
+    return (1 + (ka * b / 3.365) ** 2) ** -3.943
+
+
+def over_sphere(power, t):
+    return np.sum(power * np.sin(t)) / np.sum(np.sin(t))
+
+
+def solved(tj, uj, a, keep):
+    """Angle, frequencies and spectra with and without the jet; from `keep` if there."""
+    path = os.path.join(keep, "b_%d_%d_%d.npz" % (tj, uj, 1000 * a)) if keep else ""
+    if not (path and os.path.exists(path)):
+        cold, hot = (run(tj, uj, a, jet, dx=0.002, reach=2.2) for jet in (False, True))
+        # (each has its own time step, and so its own frequencies)
+        z = dict(ang=cold[0], f=cold[1], s0=cold[2], s1=hot[2], f1=hot[1])
+        if not path:
+            return z
+        os.makedirs(keep, exist_ok=True)
+        np.savez(path, **z)
+    return np.load(path)
+
+
+def table(keep="", a=0.05):
+    """dB re the mean over all directions: a row per k a, a column per angle."""
+    fine = [k * 2 ** (j / 6) for k in KA for j in (-1, 0, 1)]
+    ball = np.radians(np.arange(1, 180, 2.0))
+    d = np.arange(6, 91, 4.0)
+    ang, got = np.radians(d), []
+    for tj, uj in JETS:
+        z = solved(tj, uj, a, keep)
+        t, f = z["ang"], z["f"]
+        # the jet run's step is shorter by the speed of its fastest wave
+        c = np.sqrt(1.4 * 287.0 * tj)
+        fj = z["f1"] if "f1" in z else np.linspace(0, f[-1] * (c + uj) / c, len(z["s1"]))
+        rows = []
+        for ka in fine:
+            at = ka * 343.0 / (2 * np.pi * a)
+            e = (z["s1"][(fj > at / 1.12) & (fj < at * 1.12)] ** 2).mean(0)
+            # what of a cold pipe's power goes where the solver has microphones
+            front = np.sum(mouth(ka, t) * np.sin(t)) * 4 / (np.sum(mouth(ka, ball) * np.sin(ball)) * 2)
+            mean = over_sphere(e, t) * np.sum(np.sin(t)) * 4 / (np.sum(np.sin(ball)) * 2) / front
+            rows.append(np.interp(d, np.degrees(t), e / mean))
+        got.append(rows)
+    out = []
+    for i, ka in enumerate(KA):
+        e = np.mean([g[3 * i + j] for g in got for j in range(3)], axis=0)
+        cold = mouth(ka, np.radians(DEG)) / over_sphere(mouth(ka, ball), ball)
+        # a wave much longer than the jet is wide does not see it
+        u = np.clip(np.log2(ka / 0.5) / np.log2(1.41 / 0.5), 0, 1)
+        u = u * u * (3 - 2 * u)
+        v = 10 * np.log10(cold)
+        for k, t in enumerate(DEG):
+            if t <= 90:
+                w = np.exp(-0.5 * ((d - max(t, 6)) / 5.0) ** 2) * (np.sin(ang) if t > 20 else 1)
+                v[k] = 10 * np.log10(np.sum(w * e) / np.sum(w))
+                v[k] = u * (max(0.8 * v[k], -12.0) if t < 50 and v[k] < 0 else v[k])
+        whole = np.interp(np.degrees(ball), DEG, v)
+        out.append(v - 10 * np.log10(over_sphere(10 ** (whole / 10), ball)))
+    return out
+
+
 def main():
+    if "--table" in sys.argv:
+        rows = table(sys.argv[sys.argv.index("--keep") + 1] if "--keep" in sys.argv else "")
+        for v in rows:
+            print("    [" + ", ".join("%.1f" % (x if abs(x) > 0.05 else 0) for x in v) + "],")
+        return
     v = [float(s) for s in sys.argv[1:]]
     cases = [tuple(v[i:i + 3]) for i in range(0, len(v), 3)] or [(950.0, 130.0, 0.04), (830.0, 45.0, 0.04), (550.0, 6.0, 0.04)]
     for tj, uj, a in cases:

@@ -431,8 +431,6 @@ class Engine:
                                      #   and dB re the loudest
     gearbox_place: str = ""          # "ahead" = between the seats of a mid-engine
                                      #   car, in front of the engine
-    heard_like: str = ""             # recordings this car is balanced by
-                                     #   (v2/voice/src/tone.rs)
     integrated_manifold: bool = False  # exhaust manifold cast into the head (modern
     #                                    turbos): short, hot, tighter & more muffled
     # Cam profile: "mild" (smooth idle), "stock", "hot" (lopey idle + rasp),

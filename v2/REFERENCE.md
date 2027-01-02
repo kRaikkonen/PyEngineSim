@@ -209,8 +209,11 @@ road without a flap has a chambered main silencer, unless a turbine stands befor
 and has done much of the work already, and one with its engine in the back or the
 middle has room for that one box only.
 
-Still wrong: at 2500 rpm and full load cars without a flap are some 10 dB louder than
-a pass-by limit of 74-77 dB(A) at 7.5 m lets them be (`tools/v2_passby.py`).
+Against the law's own test (ISO 362, 7.5 m, limit 74-77 dB(A); `tools/v2_passby.py`)
+ordinary cars stand at 70 to 81: 330i 70, Golf VR6 72, A3 74, Golf R 75, EK9 76,
+Impreza 77, RS3 78, FK8 80, NSX 81.  Turbo cars stood 3 to 8 dB higher until they had
+silencers of full size (4e).  Still wrong: cars with a flap are heard with it open, where
+many shut it for the test: GT3 99, R8 4.2 96, F355 93.
 
 [1] rennlist.com/forums/racing-and-drivers-education-forum/169731, [2] rennlist.com/
 forums/991-gt3-gt3rs-and-911r/1144309, [3] ferrarichat.com/forum/posts/147961376,
@@ -284,36 +287,34 @@ What they say:
 * **The octave under the note is there**, 7 to 12 dB under the whole (Zonda R: 17).
   The model had it at 15 to 27.  Two banks that fire evenly and in turn cancel each
   other in it where they meet, or in the air if each has a tail pipe of its own, and
-  ours met after ways alike to 4 %.  No maker says how unlike they are.  For the cars
-  with one silencer for both, one pair of figures does for all: 6 cm more for one
-  bank, and the other some 3 dB stronger (`_BANKS` in the presets, `uneven` in
-  v2/gas/src/sizes.rs) [D].  By length alone the odd multiples above the note, 7.5 of
-  a V10 and 9 of a V12, come out 4 to 13 dB too strong against the next even one.
+  ours met after ways alike to 4 %.  No maker says how unlike they are.  One pair of
+  figures does for all cars: one bank's way 6 cm longer, and where both share a
+  silencer one bank's pipe with 1.3 times the area and the other's with 0.7 (`_BANKS`
+  in the presets, `uneven` in v2/gas/src/sizes.rs) [D].  By length alone the odd
+  multiples above the note, 7.5 of a V10 and 9 of a V12, come out 4 to 13 dB too strong
+  against the next even one.
 * **Every half order is there**, 15 to 25 dB under the note.  A plenum drawn as one
   volume makes none of them; it is half a metre long, and each cylinder draws from
   another place in it (`gallery` in v2/gas/src/intake.rs).  Not in an F1 car: there
   crank speed would meet the note of that length and be as loud as the engine's own,
   and the two recorded on board (section 2) have order 1 at -20 and -33.
 * **Inside a closed car the top goes**: 5 dB less than in a game's cockpit an octave
-  and a half above the note, 7 two and a half above it.  That game was what the
-  balance went by until then (`ROOF` in v2/voice/src/tone.rs is the middle of four of
-  these).  Under x = -2 only the lines count: 4 to 9 dB more lies between them, and
-  that is the road and the wind.
-* From outside the curve of section 2's cars and the games' (`HOWL`) holds within
-  2 dB from two octaves under the note to two above.  The GT3's octaves, and an E92
-  M3's filmed from outside (-14 -7 -9 -7 -7 -8 -14 -20 from 63 Hz up), are those of
-  an ordinary car (`LIKED`) within 3 dB.
+  and a half above the note, 7 two and a half above it.  Under x = -2 only the lines
+  count: 4 to 9 dB more lies between them, and that is the road and the wind.
+* From outside they agree with section 2's cars and with the games' within 2 dB from
+  two octaves under the note to two above.  An E92 M3 filmed from outside has -14 -7 -9
+  -7 -7 -8 -14 -20 in the octaves from 63 Hz up, and the GT3 is within 3 dB of that.
 
-The octave under the note, recorded | the model before | now (from behind, full load,
-40 to 95 % of the redline, the balance at 80 %):
+The octave under the note, recorded | ours as physics has it | ours with the loudness of
+the web page, 80 % (from outside, full load, 40 to 95 % of the redline):
 
 | LFA | FXX K | Enzo | LaFerrari | Murcielago | Aventador | Zonda R | Carrera GT | Huracan | 458 | GT3 |
 |---|---|---|---|---|---|---|---|---|---|---|
-| -9 -23 -14 | -11 -16 -11 | -10 -26 -10 | -8 -22 -9 | -10 -15 -10 | -12 -15 -13 | -17 -21 -18 | -10 -15 -13 | -7 -9 -6 | -11 -27 -12 | -11 -15 -10 |
+| -9 -18 -14 | -11 -11 -9 | -10 -14 -11 | -8 -12 -10 | -10 -13 -10 | -12 -15 -13 | -17 -13 -10 | -10 -14 -11 | -7 -10 -7 | -11 -19 -15 | -11 -10 -5 |
 
-The LFA's stays 5 dB short: in the recorded one orders 2, 3 and 3.5 stand at -15 to
--17 as well, ours has them at -24 to -27, and a header uneven enough to make them
-makes too much of them elsewhere (`_HEADERS` in the presets).
+The LFA's stays short: in the recorded one orders 2, 3 and 3.5 stand at -15 to -17 as
+well, ours has them at -24 to -27, and a header uneven enough to make them makes too
+much of them elsewhere (`_HEADERS` in the presets).
 
 What they cannot say: what the camera's gain and its microphone did; levels; how
 far off the car was; anything above 10 kHz.  Most are several sections, some several
@@ -325,6 +326,94 @@ LaFerrari sPoB8S2PWc0; Murcielago dJ7ftIpP3OM, inside WD3tTPLemeE; Aventador rqE
 Zonda R QNUjNME19dc; Carrera GT rHiIFeBi6GU; Huracan nA8hGwd9dU4; 458 4B3nGVJWmPg; 992 GT3
 uZh4TtqR8M8; M3 E92 inside v44ad7oBtpg, outside 6cYxvnJ2Gd4; R8 V10 X6akmRLRN4s and Integra
 Type R DC2 Jc4i8is-NlE (looked at, no target taken).
+
+## 4e. One setting for every car
+
+Until January 2027 a desk behind the engine weighed each car's octaves towards a balance
+that was liked, by up to 8 dB each, and four cars had targets of their own.  It covered
+up for faults that all cars shared.  Those are put right where they were, by one figure
+each, the same for all 134 cars, and the desk is gone: nothing behind the engine knows
+any more which car it is.
+
+* **Where one stands.**  The ear stood 3 m all but straight behind the tail, the one place
+  where an exhaust has no top: the gas there is hot and moving, what set out along the axis is
+  bent off it, and from 2 kHz on it is 5 to 10 dB quieter within 30 degrees than at 45.
+  Now 3 m from the middle of the tail, 45 degrees to the side, 1.5 m up; 45 +- 10 is the
+  angle an exhaust is measured at (ISO 5130).  `CORNER_DEG` in v2/voice/src/scene.rs.
+  How a tail pipe beams through its own jet is the table `JET` there, out of three
+  solutions of the wave equation (`tools/v2_jet.py --table`); a pipe that blows next to
+  nothing beams as Levine and Schwinger (1948) have it.  The car's tail and the road
+  (v2/voice/src/tail.rs) are solved for the same place (`tools/v2_tail.py`).
+* **How big a silencer is.**  8 to 11 x the displacement, no more than 35 l, and no less
+  behind a turbine, where it was 0.7 of that (`silencer_volume` in v2/gas/src/sizes.rs).
+* **What a flow does in a perforated tube.**  Its friction is 0.0304 + 0.15 x the open
+  share of its wall [1], three to four times a smooth tube's, and what costs pressure
+  makes noise.  A packed silencer of 28 mm, blown with cold air, was measured at 52, 63
+  and 71 dB(A) [2]: ours is within 2 of that, and was 8 to 10 under (`PERFORATED` in
+  v2/gas/src/exhaust.rs).
+* **How unlike two banks are.**  See 4d.  Seventeen cars had a length of their own there,
+  5 to 25 cm; with 6 for all no octave of theirs moves by more than 3 dB.
+* **A turbo from outside.**  Through the housing 3e-5 W per kW (published 1e-5 to 8e-5),
+  its blade tones 16 x that (1 to 16), a road car's airbox 18 dB (18 to 25), a
+  recirculating valve through its body 15 dB (15 to 30).  These stand at the loud end on
+  purpose [D]: a turbo is there to be heard, and behind a silencer of full size it hardly
+  is.  v2/boost/src/machine.
+* **Listening quieter than life.**  At the corner of a sports car it is some 105 dB, at a
+  desk 75, and there the ear hears 12 dB less at 50 Hz beside the same 1 kHz, 6 less at
+  200 and 5 less at 12 kHz.  The difference of the two contours of ISO 226:2003 is one
+  curve for every car and place (v2/voice/src/tone.rs); the page sets it to 80 %.
+
+Against the recordings of 4d, half octaves round the note as there, dB:
+
+| ours less recorded | -4 | -3.5 | -3 | -2.5 | -2 | -1.5 | -1 | -0.5 | 0 | 0.5 | 1 | 1.5 | 2 | 2.5 | 3 | 3.5 | 4 | 4.5 | 5 |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| outside, 11 cars, as physics | -10 | -12 | -14 | -11 | -13 | -2 | -3 | -2 | -2 | 0 | 1 | 1 | 2 | 1 | 0 | -1 | -2 | -4 | -4 |
+| at 80 % | -1 | -3 | -6 | -5 | -8 | 1 | 0 | 0 | -2 | -1 | 0 | 0 | 1 | 0 | -1 | -2 | -2 | -2 | 0 |
+| the older voice, 8 cars | 16 | 14 | 16 | 14 | 11 | 1 | -3 | 0 | -1 | -4 | -4 | -1 | 2 | 4 | 4 | 4 | 4 | 3 | 3 |
+| **inside**, 3 cars, as physics | -18 | -19 | -8 | -3 | -3 | -2 | -2 | 2 | 1 | -1 | 0 | 1 | 1 | -2 | -3 | -5 | -6 | -9 | -14 |
+| at 80 % | -9 | -10 | -1 | 2 | 1 | 0 | 0 | 2 | 1 | -2 | -1 | -1 | 0 | -4 | -5 | -7 | -8 | -8 | -12 |
+
+From the note to four octaves above it, dB rms as physics (in brackets the older voice,
+where it has the car):
+
+| LFA | FXX K | Enzo | LaFerrari | Murcielago | Aventador | Zonda R | Carrera GT | Huracan | 458 | GT3 |
+|---|---|---|---|---|---|---|---|---|---|---|
+| 1.8 (5.4) | 2.8 | 1.9 (4.4) | 3.6 (4.2) | 1.1 (2.7) | 1.4 (5.5) | 1.7 | 5.2 | 2.6 (3.5) | 1.8 (3.1) | 4.1 (2.2) |
+
+v2/voice/tests/recordings.rs holds the cars to this.
+
+Eight cars on a dynamometer or standing (films below), full load near the redline.  Level
+in the six octaves from 250 Hz to 8 kHz, dB(A) re the whole: first in the engine's lines,
+then between them:
+
+| | recorded | ours, as physics |
+|---|---|---|
+| Murcielago | -37 -7 -4 -9 -13 -23, -35 -20 -14 -11 -11 -15 | -16 -5 -5 -6 -12 -21, -33 -22 -20 -17 -18 -25 |
+| 458 | -24 -9 -6 -9 -15 -25, -32 -18 -9 -9 -11 -20 | -19 -7 -5 -6 -10 -18, -38 -22 -20 -17 -17 -22 |
+| Aventador | -17 -10 -6 -9 -14 -24, -23 -15 -10 -10 -9 -17 | -15 -3 -6 -8 -13 -23, -37 -20 -23 -19 -21 -30 |
+| EK9 | -12 -21 -8 -7 -7 -14, -27 -23 -16 -12 -9 -9 | -14 -17 -2 -12 -9 -32, -35 -26 -10 -16 -13 -29 |
+| Golf R | -21 -16 -10 -9 -14 -19, -24 -18 -6 -5 -8 -11 | -13 -15 -5 -18 -23 -38, -28 -18 -4 -10 -16 -29 |
+| Impreza STI | -16 -6 -9 -12 -21 -26, -20 -10 -7 -6 -13 -16 | -7 -7 -6 -13 -21 -38, -27 -18 -10 -11 -17 -28 |
+| RS3 | -17 -8 -8 -15 -21 -32, -19 -9 -5 -8 -12 -23 | -6 -10 -5 -19 -29 -41, -25 -14 -7 -13 -20 -32 |
+| R35 | -16 -7 -7 -13 -17 -28, -23 -11 -7 -9 -10 -17 | -11 -10 -2 -20 -30 -47, -27 -19 -11 -20 -25 -38 |
+
+What lies between the lines there is for the most part no hiss of the car but the room:
+its echo of a speed that has just gone by.  So only the lines are compared.
+
+Still wrong: the note itself of a GT3 and a Carrera GT is some 9 dB too weak.  Of the four
+turbo cars all but the Impreza are 4 to 13 dB duller than their films at 2 and 4 kHz
+(neither the silencer nor the back pressure: what the gas in the turbine's passages
+weighs).  In quiet road cars near the redline the rush of the gas is as loud as the lines
+(Golf R at 6120 rpm, at 80 %: lines -4, rush -2 dB re the whole).  Inside a closed car the
+top goes too early, by 5 dB at three octaves and a half above the note.
+
+[1] COMSOL Conference 2015, comsol.com/paper/friction-factor-for-perforated-pipes-27583.
+[2] Obata and Hirata, J. Acoust. Soc. Japan 34 (1978), no. 9,
+jstage.jst.go.jp/article/jasj/34/9/34_KJ00001454613.
+
+Films (youtube.com/watch?v=): LP640 KiLm7kJLbgE lvue0V0E1Hk mAts6OlFjYM; 458 fBZIEhsDRWk;
+Aventador KgOA6axfxM8; EK9 wospTiCV5hQ; Golf R OUjedcjyzoI g0x6ui5gCHE; STI bHx8H9i12Sk
+b6gBZjfJ2wU; RS3 bdHf8fAQkRo; R35 mWKp2nUQ49g; LFA IuDn3vE93cA XPPI9ZC2mX0 (looked at).
 
 ## 5. The audit
 

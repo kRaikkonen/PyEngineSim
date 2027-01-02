@@ -2,7 +2,9 @@
 import { T, TAU, v3, clamp, ghost, lathe, box } from './kit.js';
 import { engine } from './build.js';
 
-const HOUSING = new Set(['block', 'crankcase', 'head', 'valvecover', 'pan', 'ports', 'housing', 'endplate', 'airbox', 'muffler', 'cat', 'gpf', 'dpf', 'tank', 'timingcover', 'heatshield', 'shroud', 'nose', 'gearcase', 'barrel']);
+const HOUSING = new Set(['block', 'crankcase', 'head', 'valvecover', 'pan', 'ports', 'housing', 'endplate', 'airbox', 'muffler', 'cat', 'gpf', 'dpf', 'tank', 'timingcover', 'heatshield', 'shroud', 'nose', 'gearcase', 'barrel', 'liner']);
+// what goes up and down and round inside: the line drawing lays it over all that stands in front of it
+const CORE = new Set(['piston', 'rings', 'pin', 'clip', 'rod', 'rodcap', 'rodbearing', 'rodbolt', 'crank', 'rotor', 'apexseal', 'rotorgear', 'eshaft']);
 const FINE = new Set([...HOUSING, 'radiator', 'intercooler', 'heatercore', 'airfilter']);
 const OWN = new Set(['block', 'crankcase', 'barrel', 'housing', 'endplate', 'head', 'valvecover', 'pan', 'crank', 'eshaft', 'exhaustmanifold', 'intakemanifold', 'turbine', 'turbohousing', 'compressor', 'chra', 'impeller', 'supercharger', 'rotors', 'throttle', 'trumpet', 'carb', 'timingcover', 'liner', 'piston', 'alternator', 'accomp', 'pspump', 'waterpump', 'serpbelt']);
 const ease = (t) => (t <= 0 ? 0 : t >= 1 ? 1 : t * t * t * (t * (6 * t - 15) + 10));
@@ -14,25 +16,31 @@ function studio(r) {
   const p = new T.PMREMGenerator(r), t = p.fromScene(s, 0.02).texture; p.dispose(); return t;
 }
 
-/** line drawing: what bends or jumps in the picture of directions and distances becomes a stroke */
+/** Line drawing: what bends or jumps in the picture of directions and distances becomes a stroke.  Picture a holds
+    what hangs on the engine, picture b the housings, faint, and over them the moving inside (its distances are negative there): that is
+    laid over everything and has a little light of its own. */
 class Lines {
   constructor(r) {
-    this.r = r; const rt = () => new T.WebGLRenderTarget(4, 4, { type: T.HalfFloatType, samples: 4, minFilter: T.NearestFilter, magFilter: T.NearestFilter }); this.a = rt(); this.b = rt();
-    this.m = new T.ShaderMaterial({ side: T.DoubleSide, vertexShader: 'varying vec3 n;varying float d;void main(){vec4 p=vec4(position,1.);vec3 m=normal;\n#ifdef USE_INSTANCING\np=instanceMatrix*p;m=mat3(instanceMatrix)*m;\n#endif\np=modelViewMatrix*p;n=normalMatrix*m;d=-p.z;gl_Position=projectionMatrix*p;}', fragmentShader: 'varying vec3 n;varying float d;void main(){vec3 q=normalize(n);gl_FragColor=vec4(gl_FrontFacing?q:-q,d);}' });
-    this.q = new T.Mesh(new T.PlaneGeometry(2, 2), new T.ShaderMaterial({ depthTest: false, depthWrite: false, transparent: true, uniforms: { a: { value: null }, b: { value: null }, px: { value: new T.Vector2() }, ink: { value: new T.Color(1, 1, 1) }, dim: { value: 0.3 } }, vertexShader: 'varying vec2 u;void main(){u=uv;gl_Position=vec4(position.xy,0.,1.);}',
-      fragmentShader: `uniform sampler2D a,b;uniform vec2 px;uniform vec3 ink;uniform float dim;varying vec2 u;
-float line(sampler2D t){vec4 c=texture2D(t,u),l=texture2D(t,u-vec2(px.x,0.)),r=texture2D(t,u+vec2(px.x,0.)),o=texture2D(t,u+vec2(0.,px.y)),w=texture2D(t,u-vec2(0.,px.y));
+    this.r = r; const rt = (samples) => new T.WebGLRenderTarget(4, 4, { type: T.HalfFloatType, samples, minFilter: T.NearestFilter, magFilter: T.NearestFilter }); this.a = rt(4); this.b = rt(4);
+    this.m = new T.ShaderMaterial({ side: T.DoubleSide, uniforms: { sign: { value: 1 } }, vertexShader: 'varying vec3 n;varying float d;void main(){vec4 p=vec4(position,1.);vec3 m=normal;\n#ifdef USE_INSTANCING\np=instanceMatrix*p;m=mat3(instanceMatrix)*m;\n#endif\np=modelViewMatrix*p;n=normalMatrix*m;d=-p.z;gl_Position=projectionMatrix*p;}', fragmentShader: 'uniform float sign;varying vec3 n;varying float d;void main(){vec3 q=normalize(n);gl_FragColor=vec4(gl_FrontFacing?q:-q,d*sign);}' });
+    this.q = new T.Mesh(new T.PlaneGeometry(2, 2), new T.ShaderMaterial({ depthTest: false, depthWrite: false, transparent: true, uniforms: { a: { value: null }, b: { value: null }, core: { value: 0 }, px: { value: new T.Vector2() }, ink: { value: new T.Color(1, 1, 1) }, dim: { value: 0.3 } }, vertexShader: 'varying vec2 u;void main(){u=uv;gl_Position=vec4(position.xy,0.,1.);}',
+      fragmentShader: `uniform sampler2D a,b;uniform vec2 px;uniform vec3 ink;uniform float dim,core;varying vec2 u;
+vec4 at(sampler2D t,vec2 p,float s){vec4 q=texture2D(t,p);return q.a*s>0.?vec4(q.xyz,q.a*s):vec4(0.);}
+float line(sampler2D t,float s){vec4 c=at(t,u,s),l=at(t,u-vec2(px.x,0.),s),r=at(t,u+vec2(px.x,0.),s),o=at(t,u+vec2(0.,px.y),s),w=at(t,u-vec2(0.,px.y),s);
 float any=max(c.a,max(max(l.a,r.a),max(o.a,w.a)));if(any<=0.)return 0.;float far=1e3,z=c.a>0.?c.a:far;
 #define Z(q) (q.a>0.?q.a:far)
 float e=max(0.,Z(l)+Z(r)-2.*z)+max(0.,Z(o)+Z(w)-2.*z);float j=smoothstep(.006,.02,e/min(z,min(min(Z(l),Z(r)),min(Z(o),Z(w)))));
 float k=length(l.xyz-r.xyz)+length(o.xyz-w.xyz);return max(j,.75*smoothstep(.28,.8,k));}
-void main(){float x=max(line(a),dim*line(b));gl_FragColor=vec4(ink,x);}` })); this.s = new T.Scene(); this.s.add(this.q); this.c = new T.Camera(); this.q.frustumCulled = false;
+void main(){float x=max(line(a,1.),dim*line(b,1.));vec3 k=ink;
+if(core>0.){vec4 q=texture2D(b,u);float in_=q.a<0.?1.:0.,s=line(b,-1.);x*=mix(1.,.38,in_*core);
+float body=in_*(.09+.26*pow(1.-min(1.,abs(q.z)),1.4));float y=core*max(s,body);k=mix(ink,mix(ink,vec3(1.),.62),y>x?s:0.);x=max(x,y);}
+gl_FragColor=vec4(k,x);}` })); this.s = new T.Scene(); this.s.add(this.q); this.c = new T.Camera(); this.q.frustumCulled = false;
   }
-  draw(scene, cam, roots, near, w, h) { // what is laid over the picture is not drawn with the pen
+  draw(scene, cam, roots, near, core, w, h) { // what is laid over the picture is not drawn with the pen
     const r = this.r, W = Math.round(w), H = Math.round(h); for (const t of [this.a, this.b]) if (t.width !== W || t.height !== H) t.setSize(W, H);
-    const hid = [], pass = (t, keep) => { for (const q of roots) q.traverse((o) => { if (o.userData.id && o.visible && !keep(o)) { o.visible = false; hid.push(o); } }); r.setRenderTarget(t); r.setClearColor(0, 0); r.clear(); r.render(scene, cam); for (const o of hid.splice(0)) o.visible = true; };
-    const old = scene.overrideMaterial, env = scene.environment; scene.overrideMaterial = this.m; scene.environment = null; pass(this.a, near); pass(this.b, (o) => !near(o)); scene.overrideMaterial = old; scene.environment = env; r.setRenderTarget(null); r.setClearColor(0, 0);
-    const u = this.q.material.uniforms; u.a.value = this.a.texture; u.b.value = this.b.texture; u.px.value.set(1 / W, 1 / H); r.render(this.s, this.c);
+    const hid = [], pass = (t, keep, over) => { for (const q of roots) q.traverse((o) => { if (o.userData.id && o.visible && !keep(o)) { o.visible = false; hid.push(o); } }); r.setRenderTarget(t); r.setClearColor(0, 0); if (over) { r.clearDepth(); r.autoClear = false; this.m.uniforms.sign.value = -1; } else r.clear(); r.render(scene, cam); r.autoClear = true; this.m.uniforms.sign.value = 1; for (const o of hid.splice(0)) o.visible = true; };
+    const old = scene.overrideMaterial, env = scene.environment; scene.overrideMaterial = this.m; scene.environment = null; const inside = (o) => !!core && CORE.has(o.userData.id); pass(this.a, (o) => near(o) && !inside(o)); pass(this.b, (o) => !near(o) && !inside(o)); if (core) pass(this.b, inside, true); scene.overrideMaterial = old; scene.environment = env; r.setRenderTarget(null); r.setClearColor(0, 0);
+    const u = this.q.material.uniforms; u.a.value = this.a.texture; u.b.value = this.b.texture; u.core.value = core; u.px.value.set(1 / W, 1 / H); r.render(this.s, this.c);
   }
 }
 
@@ -146,7 +154,7 @@ export class EngineView {
     this.pose(this.open); if (this.litFor > 0 && (this.litFor -= dt) <= 0) this.skin(); if (this.sel && this.open !== this.seen) { this.seen = this.open; this.near(); } this.tick({ ...s, dt, shown }); if ((this.see && this.open < 0.45) + '|' + this.sel !== this.was) this.skin();
     const hot = this.kit.mat.hot; hot.emissiveIntensity = Math.max(0, this.heat - 0.32) ** 1.6 * 2.6; hot.emissive.setHSL(0.02 + 0.05 * this.heat, 1, 0.5);
     this.aim(w, h, dt);
-    if (this.lines) { this.pen ??= new Lines(this.r); const s = this.sel, housing = this.open < 0.45; if (this.overlay) this.overlay.visible = false; this.tint(this.pen.q.material.uniforms, s); this.pen.draw(this.scene, this.cam, [this.kit.root, this.extra], (o) => (s ? this.has(o.userData.id) : !(housing && FINE.has(o.userData.id))), w * pr, h * pr); if (this.overlay?.children.length) { const o = this.overlay, a = this.kit.root, b = this.extra, v = b.visible; o.visible = true; a.visible = b.visible = false; this.r.autoClear = false; this.r.render(this.scene, this.cam); this.r.autoClear = true; a.visible = true; b.visible = v; } } else this.r.render(this.scene, this.cam);
+    if (this.lines) { this.pen ??= new Lines(this.r); const s = this.sel, housing = this.open < 0.45; if (this.overlay) this.overlay.visible = false; this.tint(this.pen.q.material.uniforms, s); this.pen.draw(this.scene, this.cam, [this.kit.root, this.extra], (o) => (s ? this.has(o.userData.id) : !(housing && FINE.has(o.userData.id))), s ? 0 : clamp((0.45 - this.open) / 0.15, 0, 1), w * pr, h * pr); if (this.overlay?.children.length) { const o = this.overlay, a = this.kit.root, b = this.extra, v = b.visible; o.visible = true; a.visible = b.visible = false; this.r.autoClear = false; this.r.render(this.scene, this.cam); this.r.autoClear = true; a.visible = true; b.visible = v; } } else this.r.render(this.scene, this.cam);
   }
 }
 void TAU; void lathe; void box;

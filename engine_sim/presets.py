@@ -3707,25 +3707,22 @@ _SILENCERS = {
 # Banks that fire evenly and in turn cancel each other's odd multiples where they
 # meet, all of them if the ways are alike: what goes is the octave under the note,
 # the body of the sound.  Built alike to 4 % these had it at -15 to -27 dB re the
-# whole; recorded from outside at full load it stands at -7 to -12
+# whole; recorded from outside at full load it stands at -7 to -12, in one at -17
 # (v2/REFERENCE.md, 4d).
 #
-# One silencer for both banks: 6 cm, with one bank some 3 dB stronger than the other
-# (`uneven` in v2/gas/src/sizes.rs), and a 458, an Enzo, a LaFerrari, a Murcielago, an
-# Aventador and a Huracan come within 2 dB of their recordings, a Carrera GT within
-# 4, by the one figure.  No maker gives it [D].  The last four have no recording:
-# what brings them to where the others are.
-#
-# A tail pipe a side: the FXX K and the Zonda R by their own recordings (-11, and
-# -17), the rest to the mean of all [D].
-_BANKS = {
-    "5": 0.06, "lfax": 0.06, "4": 0.06, "enzo": 0.06, "lafe": 0.06, "cgt": 0.06, "hura": 0.06,
-    "countach": 0.06, "zonda": 0.10, "mf1": 0.15, "diablo": 0.15,
-    "fxxk": 0.11, "zondar": 0.05,
-    "f50gt": 0.15, "917": 0.20, "clkgtr": 0.20, "w154": 0.25, "atomv8": 0.25,
-    "m3gtr": 0.20, "gt350r": 0.20, "f355": 0.12, "918": 0.15, "speed12": 0.25,
-    "vulcan": 0.20, "valk": 0.13,
-}
+# One figure for every car here.  With one silencer for both banks one of the two is
+# the stronger as well (`uneven` in v2/gas/src/sizes.rs), and as the web page plays
+# them (loudness at 80 %) an Enzo, a LaFerrari, a Murcielago, an Aventador, a Huracan
+# and a Carrera GT come within 2 dB of their recordings there; a 458 stays 4 short of
+# it and an LFA 5.  With a tail pipe a side it hardly matters to somebody who stands
+# at the corner of the car: the ways through the air differ by more.  No maker gives
+# it [D].
+_BANK_OFFSET_M = 0.06
+_BANKS = frozenset((
+    "5", "lfax", "4", "6", "aven", "enzo", "lafe", "cgt", "hura", "countach",
+    "zonda", "mf1", "diablo", "fxxk", "zondar", "f50gt", "917", "clkgtr", "w154",
+    "atomv8", "m3gtr", "gt350r", "f355", "918", "speed12", "vulcan", "valk",
+))
 # Figures of the real car that the classic's fields do not have.
 _AS_BUILT = {
     # No balance shafts: the type R K20A leaves out what the K20A3 has [S] (vendor
@@ -3760,18 +3757,17 @@ _AS_BUILT = {
     # The Crew Motorfest [D]: lines at 19.5, 22, 28.5 and 37.5 times crank speed in
     # every gear (the whine); order 4.5 some 10 dB under order 6: 13 cm between the
     # ways of a bank's two manifolds.  Order 3 is some 9 dB under it there, and some 5
-    # in a car filmed from outside (v2/REFERENCE.md, 4d): 6 cm, as in `_BANKS`.
+    # in a car filmed from outside (v2/REFERENCE.md, 4d): `_BANKS`.
     # aven, asked for with the older voice's in the ear: that one's saw is its banks
     # out of step, 9 degrees of crank, which fills in orders 3, 9 and 15 between 6, 12
     # and 18.  A recorded one (v2/REFERENCE.md) has them nearly alike (order 3 at -26 re
     # order 6, 4.5 at -18: 0 and 5 cm); another, filmed from outside (4d there), has
-    # order 3 as loud as order 6 below 5000 rpm and 4 dB under it above.  6 cm as
-    # in `_BANKS`, and there it comes out.
-    "6": dict(bank_joint="box", bank_offset_m=0.06, manifold_offset_m=0.13,
+    # order 3 as loud as order 6 below 5000 rpm and 4 dB under it above: `_BANKS`.
+    "6": dict(bank_joint="box", manifold_offset_m=0.13,
               gearbox_place="ahead",
-              whine_lines="19.5 22:-5 28.5:-13 37.5:-17", heard_like="murcielago"),
-    "aven": dict(bank_joint="box", bank_offset_m=0.06, manifold_offset_m=0.08,
-                 gearbox_place="ahead", heard_like="aventador"),
+              whine_lines="19.5 22:-5 28.5:-13 37.5:-17"),
+    "aven": dict(bank_joint="box", manifold_offset_m=0.08,
+                 gearbox_place="ahead"),
     "4": dict(bank_joint="box"),
     # The first wheel of the cam drive is weighted on one side against the crank's
     # first-order couple; each bank has pipes of its own as far as the main
@@ -3781,11 +3777,10 @@ _AS_BUILT = {
     # upper one goes on to 2.5 kHz is read off an LFA recorded from inside (Gran
     # Turismo 7: order 15 at -9 dB re the whole) [D].
     "lfax": dict(bank_joint="box", real_balance=True,
-                 real_sound_channel_hi_hz=2500.0, heard_like="lfa"),
+                 real_sound_channel_hi_hz=2500.0),
     "5": dict(bank_joint="box", real_balance=True,
               real_sound_channel_lo_hz=300.0, real_sound_channel_hi_hz=2500.0,
-              real_muffler_valve_rpm=3000.0, real_intake_port2_rpm=3000.0,
-              heard_like="lfa"),
+              real_muffler_valve_rpm=3000.0, real_intake_port2_rpm=3000.0),
     "diablo": dict(bank_joint="box", gearbox_place="ahead"),
     # From before catalysts, or sold here without (the Countach with carburettors is
     # the European one) [D].
@@ -4043,7 +4038,7 @@ def _annotate(key, eng):
     if not eng.variable_valve and key in _VARIABLE_VALVE:
         eng.variable_valve = _VARIABLE_VALVE[key]
     if key in _BANKS:                               # V2 only, see there
-        eng.bank_offset_m = _BANKS[key]
+        eng.bank_offset_m = _BANK_OFFSET_M
     for table in (_VALVE_GEAR, _HEADERS, _SILENCERS, _AS_BUILT):   # V2 only, see there
         for field, value in table.get(key, {}).items():
             setattr(eng, field, value)

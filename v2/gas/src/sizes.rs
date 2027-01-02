@@ -310,10 +310,12 @@ impl Sizes {
         // the side, or into another chamber.  By a longer way alone the odd multiples
         // above the note (7.5 of a V10, 9 of a V12) come out 5-13 dB stronger against
         // the next even one than in recorded cars, and that is a nasal sound; with one
-        // bank some 3 dB stronger they come within 3 dB in a Murcielago, an Aventador, a
-        // LaFerrari and a Carrera GT (v2/REFERENCE.md, 4d).  Drawn as pipes of
-        // different width: an estimate (0.1-0.3) for what no drawing shows [D].
-        let uneven = if joined && collectors.len() == 2 && c.bank_offset_m > 0.0 { 0.2 } else { 0.0 };
+        // bank stronger as well they come within 3 dB in a Murcielago, an Aventador, an
+        // Enzo and a LaFerrari.  Drawn as pipes of different width: an estimate (0.1-0.3)
+        // for what no drawing shows [D].  Its upper end, for every such car alike: at 0.2
+        // the octave under the note was 6.5 dB short of eight recorded ones, at 0.3 it is
+        // 4.8, and no other octave moves by more than 0.3 (v2/REFERENCE.md, 4d).
+        let uneven = if joined && collectors.len() == 2 && c.bank_offset_m > 0.0 { 0.3 } else { 0.0 };
 
         // --- lengths --------------------------------------------------------
         let tip = rig.tips.iter().fold([0.0; 3], |a, t| {
@@ -329,7 +331,7 @@ impl Sizes {
         // --- silencers ------------------------------------------------------
         let vd_real = if rig.kind == Kind::Rotary { 0.75 * vd } else { vd };
         let systems = if joined { 1.0 } else { n_col };
-        let total_box = silencer_volume(c, rig, vd_real, turbo) / systems;
+        let total_box = silencer_volume(c, rig, vd_real) / systems;
         let boxes = if total_box > 0.35 * vd_real / systems {
             // A flap sits at the main one.
             let past = c.has_cat && flaps(c, rig);
@@ -469,15 +471,15 @@ fn silencers(c: &Cfg, rig: &Rig, much: bool, past: bool) -> (Option<BoxKind>, Bo
 /// A homologated car has to pass ISO 362 (50 km/h, full throttle, 7.5 m: 74 dB(A)
 /// in Europe from 1995, 76 in Japan).  What that takes is a rule of thumb among
 /// exhaust engineers: 10-12 x the displacement (eng-tips.com, weak); BMW gives
-/// 35 l for the 4.0 l E92 M3, 8.8 x (training manual ST709).  Here: 10 x where
-/// the cfg says "packed", down to 5 x for the openest car that still had to pass
-/// (estimate, 4-8).  tools/v2_passby.py drives the test: at 8-11 x the exhaust
-/// meets the limit by itself; at the 1.1-2.7 x that used to stand here it was
-/// up to 20 dB over.
+/// 35 l for the 4.0 l E92 M3, 8.8 x (training manual ST709), and 3.4 + 1.5 + 22.7 l
+/// for the six-cylinder E85 Z4, 9-11 x (ST045).  Here: 11 x where the cfg says
+/// "packed", down to 8 x for the openest car that still had to pass (estimate,
+/// 5-9).  And no more than a car has room for: the M3's 35 l (estimate, 25-50).
 ///
-/// Behind a turbine 0.7 of that: it is a silencer too (6 x in all is a typical
-/// figure, eng-tips.com, weak; estimate, 0.5-1).  And no more than a car has room
-/// for: the M3's 35 l (estimate, 25-50).
+/// The same behind a turbine.  It is a silencer too, and 0.7 of it used to stand
+/// here for that (no source but a forum); but tools/v2_passby.py, which drives the
+/// test, had such cars 5-15 dB over the limit, and the firing note of the three that
+/// were recorded on a dyno 5-8 dB too strong (v2/REFERENCE.md, 4e).  Now 2-7 over.
 ///
 /// A two-bank engine with a flap in each bank's pipe is heard past most of that
 /// box: the open flap is a short cut to the tail pipe.  What is left working is
@@ -485,7 +487,7 @@ fn silencers(c: &Cfg, rig: &Rig, much: bool, past: bool) -> (Option<BoxKind>, Bo
 /// 0.5-4).  One row has one box, and its flap only opens a second tail pipe
 /// behind it.  A car that never had to pass anything: 2.5 x (1 - openness).  A
 /// single-seater and an aeroplane have none.
-fn silencer_volume(c: &Cfg, rig: &Rig, vd: f64, turbo: bool) -> f64 {
+fn silencer_volume(c: &Cfg, rig: &Rig, vd: f64) -> f64 {
     let o = c.exhaust_openness.clamp(0.0, 1.0);
     if rig.body == Body::Formula || rig.body == Body::Aircraft {
         0.0
@@ -494,7 +496,7 @@ fn silencer_volume(c: &Cfg, rig: &Rig, vd: f64, turbo: bool) -> f64 {
     } else if flaps(c, rig) {
         vd * left_by_flap(o)
     } else {
-        shells(vd, o, turbo)
+        shells(vd, o)
     }
 }
 
@@ -504,8 +506,8 @@ fn left_by_flap(openness: f64) -> f64 {
 }
 
 /// ... of the shells, whatever is led past them
-fn shells(vd: f64, openness: f64, turbo: bool) -> f64 {
-    (vd * (10.0 - 5.0 * openness) * if turbo { 0.7 } else { 1.0 }).min(35e-3)
+fn shells(vd: f64, openness: f64) -> f64 {
+    (vd * (11.0 - 3.0 * openness)).min(35e-3)
 }
 
 /// A flap in each bank's pipe.
@@ -538,7 +540,7 @@ impl Stock {
         let vd = rig.swept_total() * if rig.kind == Kind::Rotary { 0.75 } else { 1.0 };
         let systems = if s.joined { 1.0 } else { s.collectors.len() as f64 };
         let o = c.exhaust_openness.clamp(0.0, 1.0);
-        let mut past = (vd * left_by_flap(o) / shells(vd, o, s.turbo)).min(1.0);
+        let mut past = (vd * left_by_flap(o) / shells(vd, o)).min(1.0);
         let valve = c.stock_flap() && !s.boxes.is_empty();
         let mut boxes: Vec<(BoxKind, f64)> = s.boxes.iter().map(|b| (b.kind, b.volume * systems)).collect();
         if valve {

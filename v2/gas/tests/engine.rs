@@ -114,16 +114,42 @@ fn idle_runs_and_is_uneven() {
 /// Which orders come out is the layout's signature.
 #[test]
 fn layouts_have_their_orders() {
-    // (car, base order, least share of its multiples in the sum of the tips)
-    for (key, base, least) in [("a3", 2.0, 0.90), ("330i", 3.0, 0.90), ("2jzst", 3.0, 0.75), ("aven", 3.0, 0.75), ("lfax", 2.5, 0.85), ("4", 2.0, 0.85), ("7", 2.5, 0.85), ("rs3", 2.5, 0.65), ("rx7", 2.0, 0.75)] {
-        for x in [0.45, 0.65, 0.85] {
-            let rpm = x * Bench::car(key, SR).cfg.redline_rpm;
-            let p = point(key, rpm, 1.0);
-            let s = share(&orders(&p.r.tips, rpm, 40), base);
-            println!("{key:6} {rpm:5.0}: {:.0} % of the tone in multiples of {base}", 100.0 * s);
-            assert!(s > least, "{key} at {rpm}: only {s} in multiples of {base}");
+    // (car, base order, least share of its multiples in the sum of the tips: at 0.45,
+    // 0.65 and 0.85 of redline, and the mean over eleven speeds).  One speed alone is
+    // something of a lottery: a tail pipe's own note picks now one order and now the
+    // next, 50 Hz further on.  The BMW's does, at 850 Hz: near redline orders 8 and 8.5
+    // stand there, 7 dB under a third order that its full-size silencer leaves at
+    // 78 dB.  Hence its 0.60 at the top (0.90 until the silencer had its real size; the
+    // orders in between are 8 dB quieter since).
+    let cars = [
+        ("a3", 2.0, [0.90; 3], 0.94),
+        ("330i", 3.0, [0.90, 0.90, 0.60], 0.87),
+        ("2jzst", 3.0, [0.75; 3], 0.97),
+        ("aven", 3.0, [0.75; 3], 0.84),
+        ("lfax", 2.5, [0.85; 3], 0.95),
+        ("4", 2.0, [0.85; 3], 0.96),
+        ("7", 2.5, [0.85; 3], 0.90),
+        ("rs3", 2.5, [0.65; 3], 0.91),
+        ("rx7", 2.0, [0.75; 3], 0.95),
+    ];
+    std::thread::scope(|s| {
+        for (key, base, each, least) in cars {
+            s.spawn(move || {
+                let red = Bench::car(key, SR).cfg.redline_rpm;
+                let all: Vec<f64> = (0..11)
+                    .map(|i| {
+                        let rpm = (0.40 + 0.05 * i as f64) * red;
+                        share(&orders(&point(key, rpm, 1.0).r.tips, rpm, 40), base)
+                    })
+                    .collect();
+                let mean = all.iter().sum::<f64>() / 11.0;
+                println!("{key:6} multiples of {base}: {mean:.3} of the tone; {all:.2?}");
+                assert!(mean > least, "{key}: only {mean:.3} in multiples of {base}");
+                assert!(all.iter().all(|s| *s > 0.5), "{key}: another order leads: {all:.2?}");
+                assert!((0..3).all(|k| all[1 + 4 * k] > each[k]), "{key}: {all:.2?} in multiples of {base}");
+            });
         }
-    }
+    });
     // ... and one tail pipe of a cross-plane V8 is all half orders, as is a
     // boxer four with an unequal header
     for (key, base, most) in [("3", 2.0, 0.60), ("8", 2.0, 0.65), ("audiv8", 2.0, 0.70), ("gdb", 2.0, 0.85)] {
@@ -162,14 +188,24 @@ fn note_over_noise() {
                 diff += (t[i] as f64 - next).powi(2);
             }
             let clear = 10.0 * (2.0 * same / diff).log10();
-            println!("{key:6} {rpm:5.0}: note {clear:.1} dB over what does not repeat, {:.1} dB", spl(t));
+            let rush = spl(t) - clear - 10.0 * (1.0 + 10f64.powf(-clear / 10.0)).log10();
+            println!("{key:6} {rpm:5.0}: note {clear:.1} dB over what does not repeat, {:.1} dB, the rest {rush:.1}", spl(t));
             // where 12 or 16 cylinders cancel each other's note in one pipe,
             // the burn's scatter from cycle to cycle, which does not cancel,
             // stands closer to it
             // OPEN: the W16 (four turbos, short manifolds) is weak here,
             // 5 dB at 2600 and 2 at 5200 rpm; it had over 7 on long runners.
-            let least = if p.b.rig.n >= 16 { 2.0 } else if p.b.rig.stubs { 4.0 } else { 7.0 };
+            // And where the silencers swallow the note down to what a quiet road car
+            // has, the rush of the gas in them comes near it.  The packed silencer of
+            // Obata and Hirata (`exhaust_stand.rs`), scaled by its section and the sixth
+            // power of the Mach number, has 77 dB(A) of it at 1 m behind a 54 mm pipe at
+            // Mach 0.17 and 81 at 0.2, which is an A3 or a Golf R near rated power.
+            // (Films from a dynamometer cannot settle it: what lies between their lines
+            // is mostly the echo of the room.)
+            let quiet = x > 0.5 && spl(t) < 92.0;
+            let least = if p.b.rig.n >= 16 { 2.0 } else if p.b.rig.stubs { 4.0 } else if quiet { 0.0 } else { 7.0 };
             assert!(clear > least, "{key} at {rpm}: {clear} dB");
+            assert!(!quiet || rush < 87.0, "{key} at {rpm}: {rush:.1} dB of hiss");
         }
     }
 }
